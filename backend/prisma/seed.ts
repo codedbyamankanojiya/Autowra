@@ -30,9 +30,9 @@ const prisma = new PrismaClient();
 /* ------------------------------------------------------------------ */
 
 const DEV_ACCOUNTS = {
-  admin: { phone: '+919000000001', email: 'admin@Autowra.example', password: 'Admin@12345', name: 'Asha Admin' },
-  partner: { phone: '+919000000002', email: 'partner@Autowra.example', password: 'Partner@12345', name: 'Ravi Partner' },
-  customer: { phone: '+919000000003', email: 'customer@Autowra.example', password: 'Customer@12345', name: 'Neha Customer' },
+  admin: { phone: '+919000000001', email: 'admin@autowra.in', password: 'Admin@12345', name: 'Asha Verma' },
+  partner: { phone: '+919000000002', email: 'ravi.kumar@autowra.in', password: 'Partner@12345', name: 'Ravi Kumar' },
+  customer: { phone: '+919000000003', email: 'neha.sharma@gmail.com', password: 'Customer@12345', name: 'Neha Sharma' },
 } as const;
 
 const SERVICE_AREA_SEEDS = [
@@ -46,6 +46,30 @@ const SERVICE_AREA_SEEDS = [
       { latitude: 12.9, longitude: 77.66 },
       { latitude: 12.97, longitude: 77.66 },
       { latitude: 12.97, longitude: 77.59 },
+    ],
+  },
+  {
+    name: 'HSR Layout',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    postalCodes: ['560102', '560068', '560078'],
+    boundary: [
+      { latitude: 12.89, longitude: 77.62 },
+      { latitude: 12.89, longitude: 77.67 },
+      { latitude: 12.93, longitude: 77.67 },
+      { latitude: 12.93, longitude: 77.62 },
+    ],
+  },
+  {
+    name: 'Whitefield',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    postalCodes: ['560066', '560048', '560067'],
+    boundary: [
+      { latitude: 12.94, longitude: 77.72 },
+      { latitude: 12.94, longitude: 77.79 },
+      { latitude: 12.99, longitude: 77.79 },
+      { latitude: 12.99, longitude: 77.72 },
     ],
   },
   {
@@ -514,27 +538,26 @@ async function seedSlots(
   areaId: string,
   options: { days?: number; startHour?: number; endHour?: number; capacity?: number } = {},
 ): Promise<number> {
-  const days = options.days ?? 21;
+  const days = options.days ?? 7;
   const startHour = options.startHour ?? 8;
   const endHour = options.endHour ?? 20;
   const capacity = options.capacity ?? 4;
   const slotMinutes = 60;
 
-  let created = 0;
+  const slotsToInsert: Array<{ serviceAreaId: string; startTime: Date; endTime: Date; capacity: number }> = [];
   for (let dayOffset = 0; dayOffset < days; dayOffset += 1) {
     const dayStart = startOfDay(addDays(new Date(), dayOffset));
     for (let minutes = startHour * 60; minutes + slotMinutes <= endHour * 60; minutes += slotMinutes) {
       const startTime = new Date(dayStart.getTime() + minutes * 60_000);
       const endTime = new Date(startTime.getTime() + slotMinutes * 60_000);
-      const result = await prisma.availabilitySlot.upsert({
-        where: { serviceAreaId_startTime: { serviceAreaId: areaId, startTime } },
-        create: { serviceAreaId: areaId, startTime, endTime, capacity },
-        update: { capacity, isActive: true },
-      });
-      if (result) created += 1;
+      slotsToInsert.push({ serviceAreaId: areaId, startTime, endTime, capacity });
     }
   }
-  return created;
+  const result = await prisma.availabilitySlot.createMany({
+    data: slotsToInsert,
+    skipDuplicates: true,
+  });
+  return result.count;
 }
 
 async function upsertUser(input: {
@@ -594,8 +617,8 @@ async function main(): Promise<void> {
     maxReschedulesPerBooking: 2,
     assignmentOfferTtlSeconds: 120,
     maxConcurrentPartnerJobs: 2,
-    supportPhone: '+91 1800 000 000',
-    supportEmail: 'support@Autowra.example',
+    supportPhone: '+91 800 123 4567',
+    supportEmail: 'ops@autowra.in',
   };
   await prisma.businessSetting.upsert({
     where: { key: 'business' },
@@ -862,7 +885,7 @@ async function main(): Promise<void> {
       skills: ['EXTERIOR_WASH', 'INTERIOR_CLEANING', 'POLISHING'],
       experienceYears: 6,
       vehicleLabel: 'Autowra van KA-01-AG-0001',
-      upiId: 'ravi.partner@okhdfcbank',
+      upiId: 'ravi.kumar@okhdfcbank',
       bankIfsc: 'HDFC0001234',
       bankAccountMasked: '••••4321',
       trainingChecklist: [

@@ -5,6 +5,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { AppConfigModule } from './config/config.module';
+import { AdminModule } from './modules/admin/admin.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BookingsModule } from './modules/bookings/bookings.module';
@@ -50,6 +51,7 @@ import { PrismaModule } from './prisma/prisma.module';
     PartnerModule,
     SubscriptionsModule,
     EngagementModule,
+    AdminModule,
   ],
   providers: [
     // Order matters: authenticate first, then check role metadata.

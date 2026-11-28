@@ -16,6 +16,8 @@ build/
 out/
 web-build/
 *.tsbuildinfo
+.turbo/
+AGENTS.md
 
 # expo
 .expo/

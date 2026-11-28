@@ -225,7 +225,25 @@ export const adminReportsQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).optional(),
 });
 
+export type AdminDashboardQueryInput = z.infer<typeof adminDashboardQuerySchema>;
+export type AdminListBookingsQueryInput = z.infer<typeof adminListBookingsQuerySchema>;
+export type AdminListCustomersQueryInput = z.infer<typeof adminListCustomersQuerySchema>;
+export type AdminListPartnersQueryInput = z.infer<typeof adminListPartnersQuerySchema>;
 export type AdminAssignBookingInput = z.infer<typeof adminAssignBookingSchema>;
+export type AdminCancelBookingInput = z.infer<typeof adminCancelBookingSchema>;
+export type AdminApprovePartnerInput = z.infer<typeof adminApprovePartnerSchema>;
+export type AdminReviewDocumentInput = z.infer<typeof adminReviewDocumentSchema>;
 export type UpsertServiceInput = z.infer<typeof upsertServiceSchema>;
+export type UpsertAddonInput = z.infer<typeof upsertAddonSchema>;
+export type UpsertServiceAreaInput = z.infer<typeof upsertServiceAreaSchema>;
 export type UpsertCouponInput = z.infer<typeof upsertCouponSchema>;
+export type UpsertSubscriptionPlanInput = z.infer<typeof upsertSubscriptionPlanSchema>;
+export type AdminCreatePayoutInput = z.infer<typeof adminCreatePayoutSchema>;
+export type AdminUpdatePayoutInput = z.infer<typeof adminUpdatePayoutSchema>;
 export type AdminUpdateSettingsInput = z.infer<typeof adminUpdateSettingsSchema>;
+export type AdminCreateAdminInput = z.infer<typeof adminCreateAdminSchema>;
+export type AdminBroadcastNotificationInput = z.infer<typeof adminBroadcastNotificationSchema>;
+export type AdminListAuditLogsQueryInput = z.infer<typeof adminListAuditLogsQuerySchema>;
+export type AdminListTicketsQueryInput = z.infer<typeof adminListTicketsQuerySchema>;
+export type AdminListPaymentsQueryInput = z.infer<typeof adminListPaymentsQuerySchema>;
+export type AdminReportsQueryInput = z.infer<typeof adminReportsQuerySchema>;

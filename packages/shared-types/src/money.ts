@@ -15,12 +15,24 @@ export interface CurrencyFormat {
 
 export const INR: CurrencyFormat = { symbol: '₹', locale: 'en-IN', minorPerMajor: 100 };
 
-export function toMinorUnits(majorUnits: number, currency: CurrencyFormat = INR): number {
-  return Math.round(majorUnits * currency.minorPerMajor);
+function resolveCurrency(currency?: CurrencyFormat | string): CurrencyFormat {
+  if (!currency || currency === 'INR') {
+    return INR;
+  }
+  if (typeof currency === 'string') {
+    return { symbol: currency, locale: 'en-IN', minorPerMajor: 100 };
+  }
+  return currency;
 }
 
-export function toMajorUnits(minorUnits: number, currency: CurrencyFormat = INR): number {
-  return minorUnits / currency.minorPerMajor;
+export function toMinorUnits(majorUnits: number, currency: CurrencyFormat | string = INR): number {
+  const c = resolveCurrency(currency);
+  return Math.round(majorUnits * c.minorPerMajor);
+}
+
+export function toMajorUnits(minorUnits: number, currency: CurrencyFormat | string = INR): number {
+  const c = resolveCurrency(currency);
+  return minorUnits / c.minorPerMajor;
 }
 
 /**
@@ -30,17 +42,20 @@ export function toMajorUnits(minorUnits: number, currency: CurrencyFormat = INR)
  */
 export function formatMoney(
   minorUnits: number,
-  currency: CurrencyFormat = INR,
+  currency: CurrencyFormat | string = INR,
   options: { showDecimals?: boolean } = {},
 ): string {
-  const major = toMajorUnits(minorUnits, currency);
-  const showDecimals = options.showDecimals ?? minorUnits % currency.minorPerMajor !== 0;
-  const formatted = major.toLocaleString(currency.locale, {
+  const c = resolveCurrency(currency);
+  const major = toMajorUnits(minorUnits, c);
+  const showDecimals = options.showDecimals ?? minorUnits % c.minorPerMajor !== 0;
+  const formatted = major.toLocaleString(c.locale, {
     minimumFractionDigits: showDecimals ? 2 : 0,
     maximumFractionDigits: showDecimals ? 2 : 0,
   });
-  return `${currency.symbol}${formatted}`;
+  return `${c.symbol}${formatted}`;
 }
+
+export const formatMinorUnits = formatMoney;
 
 /** Percentage of an integer minor-unit amount, rounded half-up to whole paise. */
 export function percentOf(minorUnits: number, percent: number): number {
