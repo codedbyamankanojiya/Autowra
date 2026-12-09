@@ -52,7 +52,7 @@ export class SettingsService {
       assignmentOfferTtlSeconds: 120,
       maxConcurrentPartnerJobs: 2,
       supportPhone: '+91 1800 000 000',
-      supportEmail: 'support@Autowra.example',
+      supportEmail: 'support@autowra.example',
     };
   }
 }

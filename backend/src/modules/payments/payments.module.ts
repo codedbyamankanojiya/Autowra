@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AppConfigService } from '../../config/configuration';
+import { PartnerModule } from '../partner/partner.module';
 import { MockPaymentProvider } from './mock-payment.provider';
 import { PAYMENT_PROVIDER_TOKEN, type PaymentProviderAdapter } from './payment-provider';
 import { PaymentWebhooksController, PaymentsController } from './payments.controller';
@@ -16,6 +17,7 @@ import { RazorpayPaymentProvider } from './razorpay-payment.provider';
  * production with the mock selected.
  */
 @Module({
+  imports: [PartnerModule],
   controllers: [PaymentsController, PaymentWebhooksController],
   providers: [
     PaymentsService,

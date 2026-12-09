@@ -1,5 +1,5 @@
 export class ConfigService {
-  get(key: string) {
+  get(_key: string) {
     return null;
   }
 }

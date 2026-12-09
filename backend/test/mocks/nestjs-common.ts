@@ -1,9 +1,15 @@
 export class HttpException extends Error {
-  readonly response: any;
+  readonly response: unknown;
   readonly status: number;
 
-  constructor(response: any, status: number) {
-    super(typeof response === 'string' ? response : (response?.message ?? 'Http Exception'));
+  constructor(response: unknown, status: number) {
+    const message =
+      typeof response === 'string'
+        ? response
+        : typeof response === 'object' && response !== null && 'message' in response
+          ? String((response as { message?: unknown }).message ?? 'Http Exception')
+          : 'Http Exception';
+    super(message);
     this.response = response;
     this.status = status;
   }
@@ -61,15 +67,15 @@ export enum HttpStatus {
   HTTP_VERSION_NOT_SUPPORTED = 505,
 }
 
-export const Injectable = () => (target: any) => target;
-export const Module = (_options: any) => (target: any) => target;
-export const Inject = (_token: any) => (target: any, _key: string, _index?: number) => target;
+export const Injectable = () => <T>(target: T) => target;
+export const Module = (_options: unknown) => <T>(target: T) => target;
+export const Inject = (_token: unknown) => <T>(target: T, _key: string, _index?: number) => target;
 
 export class Logger {
-  constructor(private context?: string) {}
-  log(...args: any[]) {}
-  error(...args: any[]) {}
-  warn(...args: any[]) {}
-  debug(...args: any[]) {}
+  constructor(private _context?: string) {}
+  log(..._args: unknown[]) {}
+  error(..._args: unknown[]) {}
+  warn(..._args: unknown[]) {}
+  debug(..._args: unknown[]) {}
 }
 

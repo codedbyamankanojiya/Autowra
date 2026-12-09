@@ -13,6 +13,7 @@ import { CatalogModule } from './modules/catalog/catalog.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { EngagementModule } from './modules/engagement/engagement.module';
 import { FinanceModule } from './modules/finance/finance.module';
+import { HealthController } from './modules/health/health.controller';
 import { MessagingModule } from './modules/messaging/messaging.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { PartnerModule } from './modules/partner/partner.module';
@@ -53,6 +54,7 @@ import { PrismaModule } from './prisma/prisma.module';
     EngagementModule,
     AdminModule,
   ],
+  controllers: [HealthController],
   providers: [
     // Order matters: authenticate first, then check role metadata.
     { provide: APP_GUARD, useClass: ThrottlerGuard },

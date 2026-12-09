@@ -119,7 +119,7 @@ export class LedgerService {
     }
 
     if (incentiveMinor > 0) {
-      balance = await this.write(db, input.partnerId, balance, {
+      await this.write(db, input.partnerId, balance, {
         type: LedgerEntryType.INCENTIVE,
         amountMinor: incentiveMinor,
         currency: input.currency,

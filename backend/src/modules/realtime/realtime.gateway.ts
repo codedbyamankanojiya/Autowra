@@ -12,6 +12,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import type { BookingStatus, PaymentStatus } from '@autowra/shared-types';
 import type { AccessTokenPayload } from '../../common/guards/jwt-auth.guard';
+import { PrismaService } from '../../prisma/prisma.service';
 
 export interface BookingRealtimeEvent {
   readonly bookingId: string;
@@ -40,7 +41,10 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
   @WebSocketServer()
   private server!: Server;
 
-  constructor(private readonly jwt: JwtService) {}
+  constructor(
+    private readonly jwt: JwtService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   handleConnection(client: Socket): void {
     const token = extractToken(client);
@@ -54,6 +58,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       client.data.userId = payload.sub;
       client.data.role = payload.role;
       void client.join(`user:${payload.sub}`);
+      void client.join(`role:${payload.role}`);
       client.emit('connected', { userId: payload.sub, role: payload.role });
     } catch {
       client.disconnect(true);
@@ -64,14 +69,38 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.logger.debug(`Socket ${client.id} disconnected`);
   }
 
-  /** Client-side opt-in to a booking room; only the owner or their partner may join. */
+  /** Client-side opt-in to a booking room; only the owner, their partner, or admin may join. */
   @SubscribeMessage('booking:subscribe')
   async onSubscribeBooking(
     @ConnectedSocket() client: Socket,
     @MessageBody() body: { reference?: string },
   ): Promise<{ subscribed: boolean }> {
     const reference = body?.reference?.trim();
-    if (!reference) return { subscribed: false };
+    const userId = typeof client.data.userId === 'string' ? client.data.userId : null;
+    const role = typeof client.data.role === 'string' ? client.data.role : null;
+    if (!reference || !userId || !role) return { subscribed: false };
+
+    if (role !== 'ADMIN') {
+      const allowed = await this.prisma.booking.findFirst({
+        where: {
+          reference,
+          OR: [
+            { customerId: userId },
+            {
+              assignments: {
+                some: {
+                  status: { in: ['OFFERED', 'ACCEPTED', 'COMPLETED'] },
+                  partner: { userId },
+                },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!allowed) return { subscribed: false };
+    }
+
     await client.join(`booking:${reference}`);
     return { subscribed: true };
   }
@@ -99,7 +128,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   emitToRole(role: string, event: string, payload: unknown): void {
-    this.server?.emit(event, { ...(payload as object), role });
+    this.server?.to(`role:${role}`).emit(event, { ...(payload as object), role });
   }
 }
 

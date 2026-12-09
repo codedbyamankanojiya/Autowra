@@ -745,11 +745,19 @@ export interface AdminCustomerRow {
   readonly name: string | null;
   readonly phone: string;
   readonly email: string | null;
+  readonly isActive: boolean;
   readonly bookingCount: number;
   readonly lifetimeSpendMinor: number;
   readonly vehicles: number;
   readonly lastBookingAt: IsoDateTime | null;
   readonly createdAt: IsoDateTime;
+}
+
+export interface AdminCustomerDetail extends AdminCustomerRow {
+  readonly vehiclesList: Vehicle[];
+  readonly addresses: Address[];
+  readonly recentBookings: BookingSummary[];
+  readonly recentTickets: SupportTicket[];
 }
 
 export interface AdminPartnerRow {

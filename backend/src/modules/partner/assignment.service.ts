@@ -87,7 +87,11 @@ export class AssignmentService {
       if (partner.status !== 'APPROVED') {
         throw AppError.conflict('ACCOUNT_NOT_APPROVED', 'That partner is not approved to take jobs yet.');
       }
-      if (booking.status !== BookingStatus.CONFIRMED && booking.status !== BookingStatus.ASSIGNED) {
+      if (
+        booking.status !== BookingStatus.CONFIRMED &&
+        booking.status !== BookingStatus.ASSIGNED &&
+        booking.status !== BookingStatus.NO_PARTNER_FOUND
+      ) {
         throw AppError.conflict('INVALID_STATUS_TRANSITION', 'That booking is no longer open for assignment.');
       }
 
@@ -136,7 +140,7 @@ export class AssignmentService {
         await tx.partnerAssignment.create({ data: { bookingId, partnerId, ...assignmentData } });
       }
 
-      if (booking.status === BookingStatus.CONFIRMED) {
+      if (booking.status === BookingStatus.CONFIRMED || booking.status === BookingStatus.NO_PARTNER_FOUND) {
         await tx.booking.update({
           where: { id: booking.id },
           data: { status: BookingStatus.ASSIGNED, assignmentAttempts: { increment: 1 } },
@@ -231,7 +235,13 @@ export class AssignmentService {
     try {
       const expired = await this.prisma.partnerAssignment.findMany({
         where: { status: AssignmentStatus.OFFERED, expiresAt: { lte: new Date() } },
-        select: { id: true, bookingId: true, partnerId: true, booking: { select: { reference: true } } },
+        select: {
+          id: true,
+          bookingId: true,
+          partnerId: true,
+          partner: { select: { userId: true } },
+          booking: { select: { reference: true } },
+        },
         take: 50,
       });
 
@@ -248,7 +258,7 @@ export class AssignmentService {
         if (claimed.count === 0) continue;
         expiredCount += 1;
 
-        await this.realtime.emitToUser(assignment.partnerId, 'job:expired', {
+        this.realtime.emitToUser(assignment.partner.userId, 'job:expired', {
           assignmentId: assignment.id,
           bookingId: assignment.bookingId,
         });

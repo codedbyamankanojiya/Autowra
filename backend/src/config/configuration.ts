@@ -117,7 +117,7 @@ export function configuration(): AppConfiguration {
     sms: {
       provider: (env.SMS_PROVIDER ?? 'console') as Env['SMS_PROVIDER'],
       apiKey: emptyToUndefined(env.SMS_API_KEY),
-      senderId: env.SMS_SENDER_ID ?? 'AUTOGLW',
+      senderId: env.SMS_SENDER_ID ?? 'AUTOWRA',
       templateId: emptyToUndefined(env.SMS_TEMPLATE_ID),
     },
     email: {
@@ -126,7 +126,7 @@ export function configuration(): AppConfiguration {
       port: Number(env.SMTP_PORT ?? 587),
       user: emptyToUndefined(env.SMTP_USER),
       password: emptyToUndefined(env.SMTP_PASSWORD),
-      from: env.EMAIL_FROM ?? 'no-reply@Autowra.example',
+      from: env.EMAIL_FROM ?? 'no-reply@autowra.example',
     },
     push: {
       provider: (env.PUSH_PROVIDER ?? 'expo') as Env['PUSH_PROVIDER'],

@@ -5,10 +5,16 @@ import type {
   AdminCancelBookingRequest,
   AdminCreateAdminRequest,
   AdminCreatePayoutRequest,
+  AdminCreateRefundRequest,
+  AdminCustomerDetail,
   AdminDashboardMetrics,
+  AdminGenerateSlotsRequest,
   AdminListBookingsQuery,
   AdminReport,
   AdminReviewDocumentRequest,
+  AdminTicketStatusRequest,
+  AdminUpdateCustomerStatusRequest,
+  AdminUpdatePartnerStatusRequest,
   AdminUpdatePayoutRequest,
   AdminUpdateSettingsRequest,
   Address,
@@ -75,6 +81,7 @@ import type {
   UpdateProfileRequest,
   UpdateVehicleRequest,
   UpsertAddonRequest,
+  UpsertCategoryRequest,
   UpsertCouponRequest,
   UpsertServiceAreaRequest,
   UpsertServiceRequest,
@@ -228,8 +235,41 @@ export class ApiClient {
       });
     }
 
-    if (raw) return payload as T;
+    if (raw) return text as T;
     return payload as T;
+  }
+
+  /** Fetches raw binary content (e.g. private KYC documents) with Bearer auth and 401 refresh. */
+  async requestBlob(path: string, retryOnUnauthorized = true): Promise<Blob> {
+    const url = `${this.baseUrl}${path}`;
+    const headers: Record<string, string> = { ...this.options.defaultHeaders };
+    const token = await this.resolveToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, { method: 'GET', headers });
+    } catch {
+      throw new NetworkError();
+    }
+
+    if (response.status === 401 && retryOnUnauthorized) {
+      const refreshed = await this.refreshSession();
+      if (refreshed) return this.requestBlob(path, false);
+      this.options.onSessionExpired?.();
+    }
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      const body = (text ? safeJsonParse(text) : {}) as Record<string, unknown>;
+      throw new ApiClientError({
+        statusCode: response.status,
+        code: typeof body.code === 'string' ? body.code : 'INTERNAL_ERROR',
+        message: typeof body.message === 'string' ? body.message : 'Unable to download file.',
+      });
+    }
+
+    return response.blob();
   }
 
   private async refreshSession(): Promise<AuthSession | null> {
@@ -392,6 +432,10 @@ export class ApiClient {
 
   rescheduleBooking(id: string, body: { scheduledStart: string; reason?: string }): Promise<BookingDetail> {
     return this.request({ method: 'POST', path: `/bookings/${id}/reschedule`, body });
+  }
+
+  getBookingInvoice(id: string): Promise<string> {
+    return this.request({ method: 'GET', path: `/bookings/${id}/invoice`, raw: true });
   }
 
   /* --------------------------- payments --------------------------- */
@@ -571,6 +615,14 @@ export class ApiClient {
     return this.request({ method: 'GET', path: '/admin/customers', query });
   }
 
+  adminGetCustomer(id: string): Promise<AdminCustomerDetail> {
+    return this.request({ method: 'GET', path: `/admin/customers/${id}` });
+  }
+
+  adminUpdateCustomerStatus(id: string, body: AdminUpdateCustomerStatusRequest): Promise<AdminCustomerDetail> {
+    return this.request({ method: 'POST', path: `/admin/customers/${id}/status`, body });
+  }
+
   adminListPartners(query: { page?: number; pageSize?: number; search?: string; status?: string } = {}): Promise<ListAdminPartnersResponse> {
     return this.request({ method: 'GET', path: '/admin/partners', query });
   }
@@ -583,8 +635,28 @@ export class ApiClient {
     return this.request({ method: 'POST', path: `/admin/partners/${id}/approve`, body });
   }
 
+  adminUpdatePartnerStatus(id: string, body: AdminUpdatePartnerStatusRequest): Promise<PartnerProfile> {
+    return this.request({ method: 'POST', path: `/admin/partners/${id}/status`, body });
+  }
+
   adminReviewPartnerDocument(partnerId: string, documentId: string, body: AdminReviewDocumentRequest): Promise<PartnerProfile> {
     return this.request({ method: 'POST', path: `/admin/partners/${partnerId}/documents/${documentId}/review`, body });
+  }
+
+  adminDownloadPartnerDocument(partnerId: string, documentId: string): Promise<Blob> {
+    return this.requestBlob(`/admin/partners/${partnerId}/documents/${documentId}`);
+  }
+
+  adminListCategories(): Promise<{ items: ServiceCategory[] }> {
+    return this.request({ method: 'GET', path: '/admin/categories' });
+  }
+
+  adminCreateCategory(body: UpsertCategoryRequest): Promise<ServiceCategory> {
+    return this.request({ method: 'POST', path: '/admin/categories', body });
+  }
+
+  adminUpdateCategory(id: string, body: UpsertCategoryRequest): Promise<ServiceCategory> {
+    return this.request({ method: 'PUT', path: `/admin/categories/${id}`, body });
   }
 
   adminListServices(): Promise<{ items: Service[] }> {
@@ -627,6 +699,10 @@ export class ApiClient {
     return this.request({ method: 'PUT', path: `/admin/service-areas/${id}`, body });
   }
 
+  adminGenerateAreaSlots(areaId: string, body: AdminGenerateSlotsRequest): Promise<{ created: number; updated: number }> {
+    return this.request({ method: 'POST', path: `/admin/service-areas/${areaId}/slots`, body });
+  }
+
   adminListCoupons(query: { page?: number; pageSize?: number; search?: string } = {}): Promise<Paginated<Coupon>> {
     return this.request({ method: 'GET', path: '/admin/coupons', query });
   }
@@ -649,7 +725,7 @@ export class ApiClient {
       : this.request({ method: 'POST', path: '/admin/subscription-plans', body });
   }
 
-  adminListPayments(query: { page?: number; pageSize?: number; status?: string } = {}): Promise<Paginated<{ id: string; bookingReference: string; amountMinor: number; status: string; method: string; createdAt: string }>> {
+  adminListPayments(query: { page?: number; pageSize?: number; status?: string } = {}): Promise<Paginated<{ id: string; bookingId: string | null; bookingReference: string; amountMinor: number; refundedMinor: number; status: string; method: string; createdAt: string }>> {
     return this.request({ method: 'GET', path: '/admin/payments', query });
   }
 
@@ -657,7 +733,7 @@ export class ApiClient {
     return this.request({ method: 'GET', path: '/admin/refunds', query });
   }
 
-  adminCreateRefund(body: { paymentId: string; amountMinor: number; reason: string }): Promise<Refund> {
+  adminCreateRefund(body: AdminCreateRefundRequest): Promise<Refund> {
     return this.request({ method: 'POST', path: '/admin/refunds', body });
   }
 
@@ -685,7 +761,7 @@ export class ApiClient {
     return this.request({ method: 'GET', path: '/admin/tickets', query });
   }
 
-  adminUpdateTicket(id: string, body: { status: string; note?: string }): Promise<SupportTicket> {
+  adminUpdateTicket(id: string, body: AdminTicketStatusRequest): Promise<SupportTicket> {
     return this.request({ method: 'POST', path: `/admin/tickets/${id}/status`, body });
   }
 

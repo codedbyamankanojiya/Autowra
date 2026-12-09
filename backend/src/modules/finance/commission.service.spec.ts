@@ -1,3 +1,5 @@
+import type { AppConfigService } from '../../config/configuration';
+import type { PrismaService } from '../../prisma/prisma.service';
 import { CommissionService } from './commission.service';
 
 describe('CommissionService', () => {
@@ -35,7 +37,10 @@ describe('CommissionService', () => {
       business: { platformCommissionPercent: 20 },
     };
 
-    const service = new CommissionService(mockPrisma as any, mockConfig as any);
+    const service = new CommissionService(
+      mockPrisma as unknown as PrismaService,
+      mockConfig as unknown as AppConfigService,
+    );
     const result = await service.resolve({ partnerId: 'partner-123' });
 
     expect(result.ruleId).toBe('rule-partner');
@@ -54,7 +59,10 @@ describe('CommissionService', () => {
       business: { platformCommissionPercent: 20 },
     };
 
-    const service = new CommissionService(mockPrisma as any, mockConfig as any);
+    const service = new CommissionService(
+      mockPrisma as unknown as PrismaService,
+      mockConfig as unknown as AppConfigService,
+    );
     const result = await service.resolve({ partnerId: 'unknown-partner' });
 
     expect(result.ruleId).toBeNull();

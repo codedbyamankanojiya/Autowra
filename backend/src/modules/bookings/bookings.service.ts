@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   BookingStatus,
@@ -28,6 +28,7 @@ import { AvailabilityService } from '../catalog/availability.service';
 import { CouponsService } from '../coupons/coupons.service';
 import { AddressesService, VehiclesService } from '../customers/customer-assets.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { AssignmentService } from '../partner/assignment.service';
 import { PaymentsService, toRefundDto } from '../payments/payments.service';
 import { PricingService } from '../pricing/pricing.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
@@ -72,6 +73,7 @@ export class BookingsService {
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeGateway,
     private readonly audit: AuditService,
+    @Optional() private readonly assignment?: AssignmentService,
   ) {}
 
   /* ------------------------------------------------------------------ */
@@ -249,19 +251,27 @@ export class BookingsService {
       }),
     );
 
-    const detail = await loadBookingDetailOrThrow(this.prisma, bookingId);
+    // Create any pending payment intent BEFORE loading the booking snapshot so the returned
+    // booking detail carries the payment row cleanly.
+    const needsOnlinePayment =
+      input.paymentMethod !== PaymentMethod.CASH_AFTER_SERVICE;
 
-    // Exactly one payment intent per booking and amount; the helper is idempotent, so a
-    // retried request cannot open a second intent.
-    if (detail.status === BookingStatus.PENDING_PAYMENT && detail.totalMinor > 0) {
+    const initial = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      select: { id: true, status: true, totalMinor: true, currency: true, reference: true },
+    });
+
+    if (initial && initial.status === BookingStatus.PENDING_PAYMENT && initial.totalMinor > 0 && needsOnlinePayment) {
       await this.payments.createPaymentRecord({
         customerId,
-        bookingId: detail.id,
+        bookingId: initial.id,
         method: input.paymentMethod,
-        amountMinor: detail.totalMinor,
-        currency: detail.currency,
+        amountMinor: initial.totalMinor,
+        currency: initial.currency,
       });
     }
+
+    let detail = await loadBookingDetailOrThrow(this.prisma, bookingId);
 
     await this.notifications.notify({
       userId: customerId,
@@ -280,6 +290,17 @@ export class BookingsService {
       summary: `Booking ${detail.reference} created for ${detail.totalMinor} ${detail.currency}.`,
     });
 
+    if (detail.status === BookingStatus.CONFIRMED && this.assignment) {
+      try {
+        const assigned = await this.assignment.autoAssign(detail.id);
+        if (assigned) {
+          detail = await loadBookingDetailOrThrow(this.prisma, bookingId);
+        }
+      } catch (error) {
+        this.logger.warn(`Auto-assign skipped for ${detail.reference}: ${(error as Error).message}`);
+      }
+    }
+
     return this.respond(detail, input.paymentMethod);
   }
 
@@ -297,16 +318,6 @@ export class BookingsService {
     if (method === PaymentMethod.CASH_AFTER_SERVICE || booking.status !== BookingStatus.PENDING_PAYMENT) {
       return { booking: detail, payment: null };
     }
-
-    // Persist the customer's chosen method as the open intent first; `openOrderForBooking`
-    // then reuses that intent instead of opening a second order for the same booking.
-    await this.payments.createPaymentRecord({
-      customerId: booking.customerId,
-      bookingId: booking.id,
-      method,
-      amountMinor: booking.totalMinor,
-      currency: booking.currency,
-    });
 
     return { booking: detail, payment: await this.payments.openOrderForBooking(booking.customerId, booking) };
   }

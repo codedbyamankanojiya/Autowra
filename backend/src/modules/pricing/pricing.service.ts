@@ -219,7 +219,7 @@ export class PricingService {
     if (service.vehicleType !== vehicleType) {
       throw AppError.badRequest(
         'SERVICE_NOT_ELIGIBLE',
-        `"${service.name}" is a ${vehicleType.toLowerCase()} service. Pick a vehicle that matches.`,
+        `"${service.name}" is a ${service.vehicleType.toLowerCase()} service. Pick a vehicle that matches.`,
       );
     }
     if (service.eligibleVehicleSizes.length > 0 && !service.eligibleVehicleSizes.includes(vehicleSize)) {

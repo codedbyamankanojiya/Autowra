@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import type {
   AdminBookingRow,
+  AdminCustomerDetail,
   AdminCustomerRow,
   AdminDashboardMetrics,
   AdminPartnerRow,
@@ -10,6 +11,7 @@ import type {
   AuthSession,
   AuthUser,
   BookingDetail,
+  BookingStatus,
   BusinessSettings,
   Coupon,
   IsoDateTime,
@@ -17,18 +19,18 @@ import type {
   Paginated,
   PartnerPayout,
   PartnerProfile,
+  PartnerStatus,
+  PaymentStatus,
   Refund,
+  Review,
   Service,
   ServiceArea,
+  ServiceCategory,
   SubscriptionPlan,
   SupportTicket,
-  Review,
   AuditLogEntry,
-  BookingStatus,
-  PaymentStatus,
-  PartnerStatus,
 } from '@autowra/shared-types';
-import { ApiErrorCode } from '@autowra/shared-types';
+import { ApiErrorCode, NotificationType } from '@autowra/shared-types';
 import type {
   AdminApprovePartnerInput,
   AdminAssignBookingInput,
@@ -36,7 +38,9 @@ import type {
   AdminCancelBookingInput,
   AdminCreateAdminInput,
   AdminCreatePayoutInput,
+  AdminCreateRefundInput,
   AdminDashboardQueryInput,
+  AdminGenerateSlotsInput,
   AdminListAuditLogsQueryInput,
   AdminListBookingsQueryInput,
   AdminListCustomersQueryInput,
@@ -45,9 +49,13 @@ import type {
   AdminListTicketsQueryInput,
   AdminReportsQueryInput,
   AdminReviewDocumentInput,
+  AdminUpdateCustomerStatusInput,
+  AdminUpdatePartnerStatusInput,
   AdminUpdatePayoutInput,
   AdminUpdateSettingsInput,
+  AdminUpdateTicketStatusInput,
   UpsertAddonInput,
+  UpsertCategoryInput,
   UpsertCouponInput,
   UpsertServiceAreaInput,
   UpsertServiceInput,
@@ -61,16 +69,22 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthService, type RequestMeta } from '../auth/auth.service';
 import {
+  bookingSummaryInclude,
   loadBookingDetailOrThrow,
   toBookingDetail,
+  toBookingSummary,
+  toRealtimeEvent,
 } from '../bookings/booking-mapper';
 import { writeStatusHistory } from '../bookings/booking-status';
-import { toAreaDto, toServiceDto } from '../catalog/catalog.service';
+import { toAreaDto, toCategoryDto, toServiceDto } from '../catalog/catalog.service';
+import { toAddressDto, toVehicleDto } from '../customers/customer-assets.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AssignmentService } from '../partner/assignment.service';
 import { partnerProfileInclude, toPartnerProfile } from '../partner/partner.mapper';
 import { PaymentsService, toRefundDto } from '../payments/payments.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { SettingsService } from '../settings/settings.service';
+import { StorageService } from '../storage/storage.service';
 import { toSubscriptionPlan } from '../subscriptions/subscription.mapper';
 
 @Injectable()
@@ -85,6 +99,8 @@ export class AdminService {
     private readonly settings: SettingsService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly realtime: RealtimeGateway,
+    private readonly storage: StorageService,
   ) {}
 
   /* ------------------------------------------------------------------ */
@@ -126,6 +142,7 @@ export class AdminService {
       lowReviews,
       allReviews,
       pendingPayouts,
+      customerBookingGroups,
     ] = await Promise.all([
       this.prisma.booking.count(),
       this.prisma.booking.count({ where: { scheduledStart: { gte: startOfToday } } }),
@@ -165,7 +182,17 @@ export class AdminService {
         where: { status: 'PENDING' },
         _sum: { amountMinor: true },
       }),
+      this.prisma.booking.groupBy({
+        by: ['customerId'],
+        where: { status: { not: 'CANCELLED' } },
+        _count: { id: true },
+      }),
     ]);
+
+    const customersWithBookings = customerBookingGroups.length;
+    const repeatCustomers = customerBookingGroups.filter((group) => group._count.id >= 2).length;
+    const repeatRate =
+      customersWithBookings > 0 ? Number(((repeatCustomers / customersWithBookings) * 100).toFixed(1)) : 0;
 
     const byStatus = {} as Record<BookingStatus, number>;
     for (const group of statusGroups) {
@@ -204,7 +231,7 @@ export class AdminService {
       customers: {
         total: customersTotal,
         newInRange: newCustomers,
-        repeatRate: 0,
+        repeatRate,
       },
       operations: {
         openTickets,
@@ -254,6 +281,7 @@ export class AdminService {
         orderBy: { scheduledStart: 'desc' },
         include: {
           customer: { select: { name: true, phone: true } },
+          address: { select: { city: true, serviceAreaId: true } },
           payments: { select: { status: true }, orderBy: { createdAt: 'desc' }, take: 1 },
           assignments: {
             where: { status: { in: ['ACCEPTED', 'OFFERED', 'COMPLETED'] } },
@@ -266,20 +294,35 @@ export class AdminService {
       }),
     ]);
 
-    const items: AdminBookingRow[] = records.map((b) => ({
-      id: b.id,
-      reference: b.reference,
-      customerName: b.customer?.name ?? null,
-      customerPhone: b.customer?.phone ?? '',
-      status: b.status as BookingStatus,
-      paymentStatus: (b.payments[0]?.status ?? 'PENDING') as PaymentStatus,
-      scheduledStart: b.scheduledStart.toISOString() as IsoDateTime,
-      totalMinor: b.totalMinor,
-      currency: b.currency,
-      areaName: null,
-      partnerName: b.assignments[0]?.partner.fullName ?? null,
-      itemCount: b._count.items,
-    }));
+    const areaIds = [
+      ...new Set(
+        records
+          .map((b) => b.serviceAreaId ?? b.address?.serviceAreaId)
+          .filter((value): value is string => Boolean(value)),
+      ),
+    ];
+    const areas = areaIds.length
+      ? await this.prisma.serviceArea.findMany({ where: { id: { in: areaIds } }, select: { id: true, name: true } })
+      : [];
+    const areaMap = new Map(areas.map((a) => [a.id, a.name]));
+
+    const items: AdminBookingRow[] = records.map((b) => {
+      const resolvedAreaId = b.serviceAreaId ?? b.address?.serviceAreaId;
+      return {
+        id: b.id,
+        reference: b.reference,
+        customerName: b.customer?.name ?? null,
+        customerPhone: b.customer?.phone ?? '',
+        status: b.status as BookingStatus,
+        paymentStatus: (b.payments[0]?.status ?? 'PENDING') as PaymentStatus,
+        scheduledStart: b.scheduledStart.toISOString() as IsoDateTime,
+        totalMinor: b.totalMinor,
+        currency: b.currency,
+        areaName: (resolvedAreaId ? areaMap.get(resolvedAreaId) : null) ?? b.address?.city ?? null,
+        partnerName: b.assignments[0]?.partner.fullName ?? null,
+        itemCount: b._count.items,
+      };
+    });
 
     return paginate(items, total, paging);
   }
@@ -306,7 +349,13 @@ export class AdminService {
   async cancelBooking(bookingId: string, input: AdminCancelBookingInput, actorUserId: string): Promise<BookingDetail> {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { payments: { where: { status: 'PAID' }, orderBy: { createdAt: 'desc' }, take: 1 } },
+      include: {
+        payments: { where: { status: 'PAID' }, orderBy: { createdAt: 'desc' }, take: 1 },
+        assignments: {
+          where: { status: { in: ['OFFERED', 'ACCEPTED'] } },
+          include: { partner: { select: { userId: true } } },
+        },
+      },
     });
     if (!booking) throw AppError.notFound('Booking not found.');
     if (booking.status === 'COMPLETED' || booking.status === 'CANCELLED') {
@@ -338,16 +387,16 @@ export class AdminService {
       });
 
       if (booking.slotId) {
-        await tx.availabilitySlot.update({
-          where: { id: booking.slotId },
+        await tx.availabilitySlot.updateMany({
+          where: { id: booking.slotId, booked: { gt: 0 } },
           data: { booked: { decrement: 1 } },
         });
       }
 
       if (booking.subscriptionId) {
         await tx.subscriptionUsage.deleteMany({ where: { bookingId } });
-        await tx.customerSubscription.update({
-          where: { id: booking.subscriptionId },
+        await tx.customerSubscription.updateMany({
+          where: { id: booking.subscriptionId, visitsUsed: { gt: 0 } },
           data: { visitsUsed: { decrement: 1 } },
         });
       }
@@ -362,6 +411,28 @@ export class AdminService {
         requestedByRole: 'ADMIN',
       });
     }
+
+    await this.notifications.notify({
+      userId: booking.customerId,
+      type: NotificationType.BOOKING_CANCELLED,
+      title: 'Booking cancelled by Autowra',
+      body: `Booking ${booking.reference} was cancelled by operations: ${input.reason}`,
+      data: { bookingId, reference: booking.reference },
+    });
+
+    const partnerUserIds = [...new Set(booking.assignments.map((a) => a.partner.userId))];
+    for (const partnerUserId of partnerUserIds) {
+      await this.notifications.notify({
+        userId: partnerUserId,
+        type: NotificationType.JOB_CANCELLED,
+        title: 'Job cancelled',
+        body: `Booking ${booking.reference} was cancelled by operations.`,
+        data: { bookingId, reference: booking.reference },
+      });
+    }
+
+    const updatedRecord = await loadBookingDetailOrThrow(this.prisma, bookingId);
+    this.realtime.emitBookingUpdate(toRealtimeEvent(updatedRecord), [booking.customerId, ...partnerUserIds]);
 
     await this.audit.record({
       actorUserId,
@@ -430,8 +501,8 @@ export class AdminService {
             include: {
               _count: { select: { vehicles: true, bookings: true } },
               bookings: {
-                where: { status: 'COMPLETED' },
-                select: { totalMinor: true },
+                orderBy: { createdAt: 'desc' },
+                select: { totalMinor: true, status: true, createdAt: true },
               },
             },
           },
@@ -440,21 +511,136 @@ export class AdminService {
     ]);
 
     const items: AdminCustomerRow[] = profiles.map((p) => {
-      const spend = p.user.bookings.reduce((sum, b) => sum + b.totalMinor, 0);
+      const spend = p.user.bookings
+        .filter((b) => b.status === 'COMPLETED')
+        .reduce((sum, b) => sum + b.totalMinor, 0);
       return {
         id: p.id,
         name: p.user.name,
         phone: p.user.phone,
         email: p.user.email,
+        isActive: p.user.isActive,
         bookingCount: p.user._count.bookings,
         lifetimeSpendMinor: spend,
         vehicles: p.user._count.vehicles,
-        lastBookingAt: null,
+        lastBookingAt: p.user.bookings[0]?.createdAt.toISOString() as IsoDateTime ?? null,
         createdAt: p.createdAt.toISOString() as IsoDateTime,
       };
     });
 
     return paginate(items, total, paging);
+  }
+
+  async getCustomer(id: string): Promise<AdminCustomerDetail> {
+    const profile = await this.prisma.customerProfile.findFirst({
+      where: { OR: [{ id }, { userId: id }] },
+      include: {
+        user: {
+          include: {
+            vehicles: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] },
+            addresses: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] },
+            bookings: {
+              orderBy: { createdAt: 'desc' },
+              take: 25,
+              include: bookingSummaryInclude,
+            },
+            ticketsCreated: {
+              orderBy: { updatedAt: 'desc' },
+              take: 15,
+              include: {
+                createdByUser: { select: { name: true, role: true } },
+                assignedToUser: { select: { name: true } },
+                messages: {
+                  orderBy: { createdAt: 'asc' },
+                  include: { authorUser: { select: { name: true, role: true } } },
+                },
+              },
+            },
+            _count: { select: { vehicles: true, bookings: true } },
+          },
+        },
+      },
+    });
+    if (!profile) throw AppError.notFound('Customer not found.');
+
+    const settings = await this.settings.get();
+    const completedBookings = profile.user.bookings.filter((b) => b.status === 'COMPLETED');
+    const lifetimeSpendMinor = completedBookings.reduce((sum, b) => sum + b.totalMinor, 0);
+
+    return {
+      id: profile.id,
+      name: profile.user.name,
+      phone: profile.user.phone,
+      email: profile.user.email,
+      isActive: profile.user.isActive,
+      bookingCount: profile.user._count.bookings,
+      lifetimeSpendMinor,
+      vehicles: profile.user._count.vehicles,
+      lastBookingAt: profile.user.bookings[0]?.createdAt.toISOString() as IsoDateTime ?? null,
+      createdAt: profile.createdAt.toISOString() as IsoDateTime,
+      vehiclesList: profile.user.vehicles.map(toVehicleDto),
+      addresses: profile.user.addresses.map((addr) => toAddressDto(addr)),
+      recentBookings: profile.user.bookings.map((booking) =>
+        toBookingSummary(booking, { maxReschedulesPerBooking: settings.maxReschedulesPerBooking }),
+      ),
+      recentTickets: profile.user.ticketsCreated.map((t) => ({
+        id: t.id,
+        reference: t.reference,
+        category: t.category as never,
+        status: t.status as never,
+        subject: t.subject,
+        description: t.description,
+        bookingId: t.bookingId,
+        bookingReference: null,
+        createdByRole: t.createdByUser.role as never,
+        createdByName: t.createdByUser.name,
+        assignedToName: t.assignedToUser?.name ?? null,
+        messages: t.messages.map((m) => ({
+          id: m.id,
+          authorRole: m.authorUser.role as never,
+          authorName: m.authorUser.name,
+          body: m.body,
+          createdAt: m.createdAt.toISOString() as IsoDateTime,
+        })),
+        createdAt: t.createdAt.toISOString() as IsoDateTime,
+        updatedAt: t.updatedAt.toISOString() as IsoDateTime,
+      })),
+    };
+  }
+
+  async updateCustomerStatus(
+    id: string,
+    input: AdminUpdateCustomerStatusInput,
+    actorUserId: string,
+  ): Promise<AdminCustomerDetail> {
+    const profile = await this.prisma.customerProfile.findFirst({
+      where: { OR: [{ id }, { userId: id }] },
+      include: { user: true },
+    });
+    if (!profile) throw AppError.notFound('Customer not found.');
+
+    await this.prisma.user.update({
+      where: { id: profile.userId },
+      data: { isActive: input.isActive },
+    });
+
+    if (!input.isActive) {
+      await this.prisma.authSession.updateMany({
+        where: { userId: profile.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'STATUS_CHANGE',
+      entity: 'CustomerProfile',
+      entityId: profile.id,
+      summary: `${input.isActive ? 'Activated' : 'Suspended'} customer account ${profile.user.phone}.`,
+    });
+
+    return this.getCustomer(profile.id);
   }
 
   /* ------------------------------------------------------------------ */
@@ -521,12 +707,17 @@ export class AdminService {
     });
     if (!partner) throw AppError.notFound('Partner not found.');
 
-    const newStatus = input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    const approved = input.decision === 'APPROVE';
+    const newStatus = approved ? 'APPROVED' : 'REJECTED';
 
     await this.prisma.partnerProfile.update({
       where: { id },
       data: {
         status: newStatus,
+        approvedAt: approved ? new Date() : null,
+        approvedByUserId: approved ? actorUserId : null,
+        rejectionReason: approved ? null : (input.note ?? 'Application declined during verification.'),
+        isOnline: approved ? partner.isOnline : false,
       },
     });
 
@@ -537,10 +728,20 @@ export class AdminService {
       });
     }
 
+    await this.notifications.notify({
+      userId: partner.userId,
+      type: NotificationType.SYSTEM,
+      title: approved ? 'Partner account approved' : 'Partner verification update',
+      body: approved
+        ? 'Your Autowra partner account is now verified. You can go online and accept jobs.'
+        : input.note ?? 'Your verification documents require updates before approval.',
+      data: { partnerId: id, status: newStatus },
+    });
+
     await this.audit.record({
       actorUserId,
       actorRole: 'ADMIN',
-      action: input.decision === 'APPROVE' ? 'APPROVE' : 'REJECT',
+      action: approved ? 'APPROVE' : 'REJECT',
       entity: 'PartnerProfile',
       entityId: id,
       summary: `Partner ${partner.fullName} verification ${newStatus.toLowerCase()} by compliance.`,
@@ -548,6 +749,58 @@ export class AdminService {
     });
 
     return this.getPartner(id);
+  }
+
+  async updatePartnerStatus(
+    id: string,
+    input: AdminUpdatePartnerStatusInput,
+    actorUserId: string,
+  ): Promise<PartnerProfile> {
+    const partner = await this.prisma.partnerProfile.findUnique({ where: { id } });
+    if (!partner) throw AppError.notFound('Partner not found.');
+
+    const suspended = input.status === 'SUSPENDED';
+    await this.prisma.partnerProfile.update({
+      where: { id },
+      data: {
+        status: input.status,
+        isOnline: suspended ? false : partner.isOnline,
+        rejectionReason: suspended ? (input.reason ?? 'Suspended by operations.') : null,
+        approvedAt: suspended ? partner.approvedAt : (partner.approvedAt ?? new Date()),
+      },
+    });
+
+    await this.notifications.notify({
+      userId: partner.userId,
+      type: NotificationType.SYSTEM,
+      title: suspended ? 'Partner account suspended' : 'Partner account reactivated',
+      body: suspended
+        ? `Your partner account has been suspended: ${input.reason ?? 'Please contact operations support.'}`
+        : 'Your partner account has been reactivated. You can go online again.',
+      data: { partnerId: id, status: input.status },
+    });
+
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'STATUS_CHANGE',
+      entity: 'PartnerProfile',
+      entityId: id,
+      summary: `Partner ${partner.fullName} marked ${input.status.toLowerCase()}.`,
+      metadata: { reason: input.reason },
+    });
+
+    return this.getPartner(id);
+  }
+
+  async readPartnerDocument(
+    partnerId: string,
+    documentId: string,
+  ): Promise<{ body: Buffer; contentType: string; fileName: string }> {
+    const doc = await this.prisma.partnerDocument.findUnique({ where: { id: documentId } });
+    if (!doc || doc.partnerId !== partnerId) throw AppError.notFound('Document not found.');
+    const body = await this.storage.read(doc.storageKey);
+    return { body, contentType: doc.contentType, fileName: doc.fileName };
   }
 
   async reviewPartnerDocument(
@@ -582,8 +835,60 @@ export class AdminService {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Services & Addons                                                  */
+  /* Categories, Services & Addons                                      */
   /* ------------------------------------------------------------------ */
+
+  async listCategories(): Promise<{ items: ServiceCategory[] }> {
+    const list = await this.prisma.serviceCategory.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
+    return { items: list.map(toCategoryDto) };
+  }
+
+  async createCategory(input: UpsertCategoryInput, actorUserId: string): Promise<ServiceCategory> {
+    const created = await this.prisma.serviceCategory.create({
+      data: {
+        slug: input.slug,
+        name: input.name,
+        description: input.description,
+        vehicleType: input.vehicleType as never,
+        iconKey: input.iconKey ?? 'car',
+        sortOrder: input.sortOrder,
+        isActive: input.isActive,
+      },
+    });
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'CREATE',
+      entity: 'ServiceCategory',
+      entityId: created.id,
+      summary: `Created category ${created.name}`,
+    });
+    return toCategoryDto(created);
+  }
+
+  async updateCategory(id: string, input: UpsertCategoryInput, actorUserId: string): Promise<ServiceCategory> {
+    const updated = await this.prisma.serviceCategory.update({
+      where: { id },
+      data: {
+        slug: input.slug,
+        name: input.name,
+        description: input.description,
+        vehicleType: input.vehicleType as never,
+        iconKey: input.iconKey ?? 'car',
+        sortOrder: input.sortOrder,
+        isActive: input.isActive,
+      },
+    });
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'UPDATE',
+      entity: 'ServiceCategory',
+      entityId: id,
+      summary: `Updated category ${updated.name}`,
+    });
+    return toCategoryDto(updated);
+  }
 
   async listServices(): Promise<{ items: Service[] }> {
     const list = await this.prisma.service.findMany({
@@ -797,6 +1102,64 @@ export class AdminService {
     return toAreaDto(updated);
   }
 
+  async generateAreaSlots(
+    areaId: string,
+    input: AdminGenerateSlotsInput,
+    actorUserId: string,
+  ): Promise<{ created: number; updated: number }> {
+    const area = await this.prisma.serviceArea.findUnique({ where: { id: areaId } });
+    if (!area) throw AppError.notFound('Service area not found.');
+
+    const baseDate = input.fromDate ?? formatIstDate(new Date());
+    const days = input.days ?? 7;
+    const startHour = input.startHour ?? 7;
+    const endHour = input.endHour ?? 20;
+    const intervalMinutes = input.intervalMinutes ?? 60;
+    const capacity = input.capacity ?? 3;
+
+    let created = 0;
+    let updated = 0;
+
+    for (let dayOffset = 0; dayOffset < days; dayOffset += 1) {
+      const dateStr = addDaysToYmd(baseDate, dayOffset);
+      for (let minutesOfDay = startHour * 60; minutesOfDay < endHour * 60; minutesOfDay += intervalMinutes) {
+        const startHourPart = String(Math.floor(minutesOfDay / 60)).padStart(2, '0');
+        const startMinPart = String(minutesOfDay % 60).padStart(2, '0');
+        const startTime = new Date(`${dateStr}T${startHourPart}:${startMinPart}:00+05:30`);
+        const endTime = new Date(startTime.getTime() + intervalMinutes * 60_000);
+        if (endTime.getTime() <= Date.now()) continue;
+
+        const existing = await this.prisma.availabilitySlot.findUnique({
+          where: { serviceAreaId_startTime: { serviceAreaId: areaId, startTime } },
+          select: { id: true },
+        });
+        if (existing) {
+          await this.prisma.availabilitySlot.update({
+            where: { id: existing.id },
+            data: { endTime, capacity, isActive: true },
+          });
+          updated += 1;
+        } else {
+          await this.prisma.availabilitySlot.create({
+            data: { serviceAreaId: areaId, startTime, endTime, capacity, booked: 0, isActive: true },
+          });
+          created += 1;
+        }
+      }
+    }
+
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'UPDATE',
+      entity: 'AvailabilitySlot',
+      entityId: areaId,
+      summary: `Generated slots for ${area.name}: ${created} created, ${updated} updated.`,
+    });
+
+    return { created, updated };
+  }
+
   /* ------------------------------------------------------------------ */
   /* Coupons & Subscriptions                                            */
   /* ------------------------------------------------------------------ */
@@ -958,8 +1321,10 @@ export class AdminService {
 
     const items = payments.map((p) => ({
       id: p.id,
-      bookingReference: p.booking?.reference ?? 'N/A',
+      bookingId: p.bookingId ?? null,
+      bookingReference: p.booking?.reference ?? 'SUBSCRIPTION',
       amountMinor: p.amountMinor,
+      refundedMinor: p.refundedAmountMinor,
       status: p.status,
       method: p.method,
       createdAt: p.createdAt.toISOString() as IsoDateTime,
@@ -978,41 +1343,13 @@ export class AdminService {
     return paginate(items, total, paging);
   }
 
-  async createRefund(body: { paymentId: string; amountMinor: number; reason: string }, actorUserId: string) {
-    const payment = await this.prisma.payment.findUnique({ where: { id: body.paymentId } });
-    if (!payment) throw AppError.notFound('Payment not found.');
-
-    if (payment.bookingId) {
-      const refund = await this.payments.refundForCancellation({
-        bookingId: payment.bookingId,
-        amountMinor: body.amountMinor,
-        reason: body.reason,
-        requestedByUserId: actorUserId,
-        requestedByRole: 'ADMIN',
-      });
-      if (refund) return refund;
-    }
-
-    const created = await this.prisma.refund.create({
-      data: {
-        paymentId: payment.id,
-        bookingId: payment.bookingId ?? 'manual-admin',
-        customerId: payment.customerId,
-        amountMinor: body.amountMinor,
-        status: 'COMPLETED',
-        reason: body.reason,
-        requestedByUserId: actorUserId,
-        requestedByRole: 'ADMIN',
-        processedAt: new Date(),
-      },
+  async createRefund(body: AdminCreateRefundInput, actorUserId: string) {
+    return this.payments.createAdminRefund({
+      paymentId: body.paymentId,
+      amountMinor: body.amountMinor,
+      reason: body.reason,
+      actorUserId,
     });
-
-    await this.prisma.payment.update({
-      where: { id: payment.id },
-      data: { refundedAmountMinor: { increment: body.amountMinor } },
-    });
-
-    return toRefundDto(created);
   }
 
   async listEarnings(query: { page?: number; pageSize?: number; partnerId?: string }) {
@@ -1264,10 +1601,58 @@ export class AdminService {
     return paginate(items, total, paging);
   }
 
-  async updateTicket(id: string, body: { status: string; note?: string }, actorUserId: string): Promise<SupportTicket> {
+  private async getTicketOrThrow(id: string): Promise<SupportTicket> {
+    const t = await this.prisma.supportTicket.findUnique({
+      where: { id },
+      include: {
+        createdByUser: { select: { name: true, role: true } },
+        assignedToUser: { select: { name: true } },
+        messages: {
+          orderBy: { createdAt: 'asc' },
+          include: { authorUser: { select: { name: true, role: true } } },
+        },
+      },
+    });
+    if (!t) throw AppError.notFound('Support ticket not found.');
+    const booking = t.bookingId
+      ? await this.prisma.booking.findUnique({ where: { id: t.bookingId }, select: { reference: true } })
+      : null;
+
+    return {
+      id: t.id,
+      reference: t.reference,
+      category: t.category as never,
+      status: t.status as never,
+      subject: t.subject,
+      description: t.description,
+      bookingId: t.bookingId,
+      bookingReference: booking?.reference ?? null,
+      createdByRole: t.createdByUser.role as never,
+      createdByName: t.createdByUser.name,
+      assignedToName: t.assignedToUser?.name ?? null,
+      messages: t.messages.map((m) => ({
+        id: m.id,
+        authorRole: m.authorUser.role as never,
+        authorName: m.authorUser.name,
+        body: m.body,
+        createdAt: m.createdAt.toISOString() as IsoDateTime,
+      })),
+      createdAt: t.createdAt.toISOString() as IsoDateTime,
+      updatedAt: t.updatedAt.toISOString() as IsoDateTime,
+    };
+  }
+
+  async updateTicket(id: string, body: AdminUpdateTicketStatusInput, actorUserId: string): Promise<SupportTicket> {
+    const existing = await this.prisma.supportTicket.findUnique({ where: { id } });
+    if (!existing) throw AppError.notFound('Support ticket not found.');
+
     await this.prisma.supportTicket.update({
       where: { id },
-      data: { status: body.status as never },
+      data: {
+        status: body.status as never,
+        assignedToUserId: existing.assignedToUserId ?? actorUserId,
+        resolvedAt: body.status === 'RESOLVED' || body.status === 'CLOSED' ? new Date() : existing.resolvedAt,
+      },
     });
     if (body.note) {
       await this.prisma.supportTicketMessage.create({
@@ -1280,10 +1665,31 @@ export class AdminService {
         },
       });
     }
-    return (await this.listTickets({ page: 1, pageSize: 1 })).items[0]!;
+
+    await this.notifications.notify({
+      userId: existing.createdByUserId,
+      type: NotificationType.SUPPORT_TICKET_UPDATE,
+      title: `Ticket ${existing.reference} updated`,
+      body: `Your support ticket status is now ${body.status.replace(/_/g, ' ').toLowerCase()}.`,
+      data: { ticketId: id, reference: existing.reference },
+    });
+
+    await this.audit.record({
+      actorUserId,
+      actorRole: 'ADMIN',
+      action: 'STATUS_CHANGE',
+      entity: 'SupportTicket',
+      entityId: id,
+      summary: `Support ticket ${existing.reference} marked ${body.status}.`,
+    });
+
+    return this.getTicketOrThrow(id);
   }
 
   async replyTicket(id: string, body: string, actorUserId: string): Promise<SupportTicket> {
+    const existing = await this.prisma.supportTicket.findUnique({ where: { id } });
+    if (!existing) throw AppError.notFound('Support ticket not found.');
+
     await this.prisma.supportTicketMessage.create({
       data: {
         ticketId: id,
@@ -1293,11 +1699,28 @@ export class AdminService {
         isInternal: false,
       },
     });
+
+    const nextStatus =
+      existing.status === 'OPEN' || existing.status === 'IN_PROGRESS' ? 'WAITING_CUSTOMER' : existing.status;
+
     await this.prisma.supportTicket.update({
       where: { id },
-      data: { updatedAt: new Date() },
+      data: {
+        status: nextStatus as never,
+        assignedToUserId: existing.assignedToUserId ?? actorUserId,
+        updatedAt: new Date(),
+      },
     });
-    return (await this.listTickets({ page: 1, pageSize: 1 })).items[0]!;
+
+    await this.notifications.notify({
+      userId: existing.createdByUserId,
+      type: NotificationType.SUPPORT_TICKET_UPDATE,
+      title: `Reply on ticket ${existing.reference}`,
+      body: body.slice(0, 140),
+      data: { ticketId: id, reference: existing.reference },
+    });
+
+    return this.getTicketOrThrow(id);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1350,32 +1773,105 @@ export class AdminService {
     const from = query.from ? new Date(query.from) : new Date(Date.now() - days * 86_400_000);
     const to = query.to ? new Date(query.to) : new Date();
 
-    const [bookingsCount, completedCount, cancelledCount, grossRevenue, discounts, refunds, commission, payouts] =
-      await Promise.all([
-        this.prisma.booking.count({ where: { createdAt: { gte: from, lte: to } } }),
-        this.prisma.booking.count({ where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } } }),
-        this.prisma.booking.count({ where: { status: 'CANCELLED', createdAt: { gte: from, lte: to } } }),
-        this.prisma.payment.aggregate({
-          where: { status: 'PAID', createdAt: { gte: from, lte: to } },
-          _sum: { amountMinor: true },
-        }),
-        this.prisma.booking.aggregate({
-          where: { createdAt: { gte: from, lte: to } },
-          _sum: { discountMinor: true },
-        }),
-        this.prisma.refund.aggregate({
-          where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } },
-          _sum: { amountMinor: true },
-        }),
-        this.prisma.partnerAssignment.aggregate({
-          where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } },
-          _sum: { payoutCommissionMinor: true },
-        }),
-        this.prisma.payout.aggregate({
-          where: { status: 'PAID', createdAt: { gte: from, lte: to } },
-          _sum: { amountMinor: true },
-        }),
-      ]);
+    const [
+      bookingsInRange,
+      grossRevenue,
+      taxAgg,
+      discounts,
+      refunds,
+      commission,
+      payouts,
+      completedAssignments,
+    ] = await Promise.all([
+      this.prisma.booking.findMany({
+        where: { createdAt: { gte: from, lte: to } },
+        select: {
+          createdAt: true,
+          status: true,
+          totalMinor: true,
+          items: { select: { serviceName: true, totalMinor: true } },
+        },
+      }),
+      this.prisma.payment.aggregate({
+        where: { status: 'PAID', createdAt: { gte: from, lte: to } },
+        _sum: { amountMinor: true },
+      }),
+      this.prisma.booking.aggregate({
+        where: { status: { not: 'CANCELLED' }, createdAt: { gte: from, lte: to } },
+        _sum: { taxAmountMinor: true },
+      }),
+      this.prisma.booking.aggregate({
+        where: { createdAt: { gte: from, lte: to } },
+        _sum: { discountMinor: true },
+      }),
+      this.prisma.refund.aggregate({
+        where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } },
+        _sum: { amountMinor: true },
+      }),
+      this.prisma.partnerAssignment.aggregate({
+        where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } },
+        _sum: { payoutCommissionMinor: true },
+      }),
+      this.prisma.payout.aggregate({
+        where: { status: 'PAID', createdAt: { gte: from, lte: to } },
+        _sum: { amountMinor: true },
+      }),
+      this.prisma.partnerAssignment.findMany({
+        where: { status: 'COMPLETED', createdAt: { gte: from, lte: to } },
+        select: {
+          partnerId: true,
+          payoutNetMinor: true,
+          partner: { select: { fullName: true, rating: true } },
+        },
+      }),
+    ]);
+
+    const dailyMap = new Map<string, { date: string; bookings: number; completed: number; revenueMinor: number }>();
+    const serviceMap = new Map<string, { serviceName: string; bookings: number; revenueMinor: number }>();
+    let completedCount = 0;
+    let cancelledCount = 0;
+
+    for (const b of bookingsInRange) {
+      if (b.status === 'COMPLETED') completedCount += 1;
+      if (b.status === 'CANCELLED') cancelledCount += 1;
+
+      const dateKey = formatIstDate(b.createdAt);
+      const dayEntry = dailyMap.get(dateKey) ?? { date: dateKey, bookings: 0, completed: 0, revenueMinor: 0 };
+      dayEntry.bookings += 1;
+      if (b.status === 'COMPLETED') dayEntry.completed += 1;
+      if (b.status !== 'CANCELLED') dayEntry.revenueMinor += b.totalMinor;
+      dailyMap.set(dateKey, dayEntry);
+
+      if (b.status !== 'CANCELLED') {
+        for (const item of b.items) {
+          const svcEntry = serviceMap.get(item.serviceName) ?? {
+            serviceName: item.serviceName,
+            bookings: 0,
+            revenueMinor: 0,
+          };
+          svcEntry.bookings += 1;
+          svcEntry.revenueMinor += b.totalMinor;
+          serviceMap.set(item.serviceName, svcEntry);
+        }
+      }
+    }
+
+    const partnerMap = new Map<
+      string,
+      { partnerId: string; partnerName: string; jobs: number; rating: number; earningsMinor: number }
+    >();
+    for (const a of completedAssignments) {
+      const entry = partnerMap.get(a.partnerId) ?? {
+        partnerId: a.partnerId,
+        partnerName: a.partner.fullName,
+        jobs: 0,
+        rating: a.partner.rating,
+        earningsMinor: 0,
+      };
+      entry.jobs += 1;
+      entry.earningsMinor += a.payoutNetMinor ?? 0;
+      partnerMap.set(a.partnerId, entry);
+    }
 
     return {
       generatedAt: new Date().toISOString() as IsoDateTime,
@@ -1383,19 +1879,19 @@ export class AdminService {
       to: to.toISOString() as IsoDateTime,
       currency: 'INR',
       totals: {
-        bookings: bookingsCount,
+        bookings: bookingsInRange.length,
         completed: completedCount,
         cancelled: cancelledCount,
         grossRevenueMinor: grossRevenue._sum.amountMinor ?? 0,
-        taxMinor: 0,
+        taxMinor: taxAgg._sum.taxAmountMinor ?? 0,
         discountsMinor: discounts._sum.discountMinor ?? 0,
         refundsMinor: refunds._sum.amountMinor ?? 0,
         commissionMinor: commission._sum?.payoutCommissionMinor ?? 0,
         partnerPayoutMinor: payouts._sum.amountMinor ?? 0,
       },
-      daily: [],
-      topServices: [],
-      partnerPerformance: [],
+      daily: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      topServices: [...serviceMap.values()].sort((a, b) => b.revenueMinor - a.revenueMinor).slice(0, 10),
+      partnerPerformance: [...partnerMap.values()].sort((a, b) => b.earningsMinor - a.earningsMinor).slice(0, 10),
     };
   }
 
@@ -1512,4 +2008,16 @@ export class AdminService {
 
     return { success: true, recipients: count };
   }
+}
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+function formatIstDate(date: Date): string {
+  return new Date(date.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function addDaysToYmd(ymd: string, days: number): string {
+  const base = new Date(`${ymd}T00:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
 }

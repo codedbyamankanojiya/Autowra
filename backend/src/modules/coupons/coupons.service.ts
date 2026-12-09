@@ -42,6 +42,20 @@ export class CouponsService {
       return { valid: false, coupon: toCouponDto(coupon), discountMinor: 0, message: reason };
     }
 
+    if (coupon.usageLimitPerCustomer !== null) {
+      const usedByCustomer = await db.couponRedemption.count({
+        where: { couponId: coupon.id, customerId: input.customerId },
+      });
+      if (usedByCustomer >= coupon.usageLimitPerCustomer) {
+        return {
+          valid: false,
+          coupon: toCouponDto(coupon),
+          discountMinor: 0,
+          message: 'You have already used this coupon the maximum number of times.',
+        };
+      }
+    }
+
     const discountMinor = this.computeDiscount(coupon, input.subtotalMinor);
     if (discountMinor <= 0) {
       return {
@@ -66,7 +80,7 @@ export class CouponsService {
     const raw =
       coupon.type === CouponType.PERCENTAGE
         ? percentOf(subtotalMinor, coupon.value)
-        : Math.round(coupon.value * 100) / 100;
+        : Math.round(coupon.value);
     const capped = coupon.maxDiscountMinor !== null ? Math.min(raw, coupon.maxDiscountMinor) : raw;
     return clampNonNegative(Math.min(Math.round(capped), subtotalMinor));
   }
@@ -121,8 +135,13 @@ export class CouponsService {
   }
 
   async listActive(db: Db = this.prisma): Promise<Coupon[]> {
+    const now = new Date();
     const coupons = await db.coupon.findMany({
-      where: { isActive: true, endsAt: { gte: new Date() } },
+      where: {
+        isActive: true,
+        startsAt: { lte: now },
+        OR: [{ endsAt: null }, { endsAt: { gte: now } }],
+      },
       orderBy: { createdAt: 'desc' },
     });
     return coupons.map(toCouponDto);

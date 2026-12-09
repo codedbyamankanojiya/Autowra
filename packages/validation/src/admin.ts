@@ -63,6 +63,57 @@ export const adminApprovePartnerSchema = z.object({
   rejectedDocumentIds: z.array(idSchema).max(20).optional(),
 });
 
+export const adminUpdatePartnerStatusSchema = z
+  .object({
+    status: z.enum(['APPROVED', 'SUSPENDED']),
+    reason: z.string().trim().max(400).optional(),
+  })
+  .refine((value) => value.status !== 'SUSPENDED' || (value.reason !== undefined && value.reason.length >= 3), {
+    message: 'Provide a reason when suspending a partner',
+  });
+
+export const adminUpdateCustomerStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+export const upsertCategorySchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9-]{3,60}$/, 'Use lowercase letters, numbers and dashes'),
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().min(5).max(300),
+  vehicleType: vehicleTypeSchema,
+  iconKey: z.string().trim().min(1).max(50).default('car'),
+  isActive: z.boolean(),
+  sortOrder: sortOrderSchema,
+});
+
+export const adminGenerateSlotsSchema = z.object({
+  fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format').optional(),
+  days: z.number().int().min(1).max(30).default(7),
+  startHour: z.number().int().min(5).max(12).default(7),
+  endHour: z.number().int().min(13).max(23).default(20),
+  intervalMinutes: z.number().int().min(30).max(180).default(60),
+  capacity: z.number().int().min(1).max(50).default(3),
+});
+
+export const adminCreateRefundSchema = z.object({
+  paymentId: idSchema,
+  amountMinor: z.number().int().min(100).max(50_000_000).optional(),
+  reason: z.string().trim().min(4).max(400),
+});
+
+export const adminUpdateTicketStatusSchema = z.object({
+  status: supportTicketStatusSchema,
+  note: z.string().trim().max(400).optional(),
+});
+
+export const adminTicketReplySchema = z.object({
+  body: z.string().trim().min(1).max(2000),
+});
+
 export const adminReviewDocumentSchema = z.object({
   decision: z.enum(['APPROVE', 'REJECT']),
   note: z.string().trim().max(300).optional(),
@@ -247,3 +298,10 @@ export type AdminListAuditLogsQueryInput = z.infer<typeof adminListAuditLogsQuer
 export type AdminListTicketsQueryInput = z.infer<typeof adminListTicketsQuerySchema>;
 export type AdminListPaymentsQueryInput = z.infer<typeof adminListPaymentsQuerySchema>;
 export type AdminReportsQueryInput = z.infer<typeof adminReportsQuerySchema>;
+export type AdminUpdatePartnerStatusInput = z.infer<typeof adminUpdatePartnerStatusSchema>;
+export type AdminUpdateCustomerStatusInput = z.infer<typeof adminUpdateCustomerStatusSchema>;
+export type UpsertCategoryInput = z.infer<typeof upsertCategorySchema>;
+export type AdminGenerateSlotsInput = z.infer<typeof adminGenerateSlotsSchema>;
+export type AdminCreateRefundInput = z.infer<typeof adminCreateRefundSchema>;
+export type AdminUpdateTicketStatusInput = z.infer<typeof adminUpdateTicketStatusSchema>;
+export type AdminTicketReplyInput = z.infer<typeof adminTicketReplySchema>;

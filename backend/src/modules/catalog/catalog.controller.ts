@@ -19,7 +19,8 @@ export class ServicesController {
   @Public()
   @Get()
   async list(@Query(new ZodValidationPipe<ListServicesQueryInput>(listServicesQuerySchema)) query: ListServicesQueryInput) {
-    return this.catalog.catalog(query);
+    const result = await this.catalog.catalog(query);
+    return { items: result.services, ...result };
   }
 
   @Public()

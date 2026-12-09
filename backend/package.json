@@ -18,7 +18,7 @@
     "test": "jest --config jest.config.js --runInBand",
     "test:watch": "jest --config jest.config.js --watch",
     "test:cov": "jest --config jest.config.js --coverage --runInBand",
-    "test:e2e": "jest --config jest.e2e.config.js --runInBand",
+    "test:e2e": "node --experimental-vm-modules ../node_modules/jest/bin/jest.js --config jest.e2e.config.js --runInBand",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"prisma/**/*.ts\" --no-error-on-unmatched-pattern"
   },

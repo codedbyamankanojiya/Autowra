@@ -9,8 +9,10 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import {
   adminApprovePartnerSchema,
   adminAssignBookingSchema,
@@ -18,7 +20,9 @@ import {
   adminCancelBookingSchema,
   adminCreateAdminSchema,
   adminCreatePayoutSchema,
+  adminCreateRefundSchema,
   adminDashboardQuerySchema,
+  adminGenerateSlotsSchema,
   adminListAuditLogsQuerySchema,
   adminListBookingsQuerySchema,
   adminListCustomersQuerySchema,
@@ -28,10 +32,15 @@ import {
   adminLoginSchema,
   adminReportsQuerySchema,
   adminReviewDocumentSchema,
+  adminTicketReplySchema,
+  adminUpdateCustomerStatusSchema,
+  adminUpdatePartnerStatusSchema,
   adminUpdatePayoutSchema,
   adminUpdateSettingsSchema,
+  adminUpdateTicketStatusSchema,
   paginationSchema,
   upsertAddonSchema,
+  upsertCategorySchema,
   upsertCouponSchema,
   upsertServiceAreaSchema,
   upsertServiceSchema,
@@ -42,7 +51,9 @@ import {
   type AdminCancelBookingInput,
   type AdminCreateAdminInput,
   type AdminCreatePayoutInput,
+  type AdminCreateRefundInput,
   type AdminDashboardQueryInput,
+  type AdminGenerateSlotsInput,
   type AdminListAuditLogsQueryInput,
   type AdminListBookingsQueryInput,
   type AdminListCustomersQueryInput,
@@ -52,9 +63,14 @@ import {
   type AdminLoginInput,
   type AdminReportsQueryInput,
   type AdminReviewDocumentInput,
+  type AdminTicketReplyInput,
+  type AdminUpdateCustomerStatusInput,
+  type AdminUpdatePartnerStatusInput,
   type AdminUpdatePayoutInput,
   type AdminUpdateSettingsInput,
+  type AdminUpdateTicketStatusInput,
   type UpsertAddonInput,
+  type UpsertCategoryInput,
   type UpsertCouponInput,
   type UpsertServiceAreaInput,
   type UpsertServiceInput,
@@ -162,6 +178,26 @@ export class AdminController {
     return this.admin.listCustomers(query);
   }
 
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Get('customers/:id')
+  @ApiOperation({ summary: 'Get full customer profile, vehicles, addresses, bookings, and support tickets' })
+  getCustomer(@Param('id') id: string) {
+    return this.admin.getCustomer(id);
+  }
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Post('customers/:id/status')
+  @ApiOperation({ summary: 'Activate or suspend a customer account' })
+  updateCustomerStatus(
+    @Param('id') id: string,
+    @Body(zodBody(adminUpdateCustomerStatusSchema)) body: AdminUpdateCustomerStatusInput,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.admin.updateCustomerStatus(id, body, user.id);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Partners & KYC                                                     */
   /* ------------------------------------------------------------------ */
@@ -196,6 +232,34 @@ export class AdminController {
 
   @Roles('ADMIN')
   @ApiBearerAuth()
+  @Post('partners/:id/status')
+  @ApiOperation({ summary: 'Suspend or reactivate an approved partner' })
+  updatePartnerStatus(
+    @Param('id') id: string,
+    @Body(zodBody(adminUpdatePartnerStatusSchema)) body: AdminUpdatePartnerStatusInput,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.admin.updatePartnerStatus(id, body, user.id);
+  }
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Get('partners/:partnerId/documents/:documentId')
+  @ApiOperation({ summary: 'Download a partner KYC document for verification review' })
+  async downloadPartnerDocument(
+    @Param('partnerId') partnerId: string,
+    @Param('documentId') documentId: string,
+    @Res() response: Response,
+  ) {
+    const file = await this.admin.readPartnerDocument(partnerId, documentId);
+    response.setHeader('Content-Type', file.contentType);
+    response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName)}"`);
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.end(file.body);
+  }
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
   @Post('partners/:partnerId/documents/:documentId/review')
   @ApiOperation({ summary: 'Approve or reject a specific KYC document' })
   reviewPartnerDocument(
@@ -208,8 +272,39 @@ export class AdminController {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Services & Addons Catalog                                          */
+  /* Services, Categories & Addons Catalog                              */
   /* ------------------------------------------------------------------ */
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Get('categories')
+  @ApiOperation({ summary: 'List all service categories' })
+  listCategories() {
+    return this.admin.listCategories();
+  }
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Post('categories')
+  @ApiOperation({ summary: 'Create a service category' })
+  createCategory(
+    @Body(zodBody(upsertCategorySchema)) body: UpsertCategoryInput,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.admin.createCategory(body, user.id);
+  }
+
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Put('categories/:id')
+  @ApiOperation({ summary: 'Update a service category' })
+  updateCategory(
+    @Param('id') id: string,
+    @Body(zodBody(upsertCategorySchema)) body: UpsertCategoryInput,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.admin.updateCategory(id, body, user.id);
+  }
 
   @Roles('ADMIN')
   @ApiBearerAuth()
@@ -316,6 +411,18 @@ export class AdminController {
     return this.admin.updateArea(id, body, user.id);
   }
 
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @Post('service-areas/:id/slots')
+  @ApiOperation({ summary: 'Generate availability slots for a service area' })
+  generateAreaSlots(
+    @Param('id') id: string,
+    @Body(zodBody(adminGenerateSlotsSchema)) body: AdminGenerateSlotsInput,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.admin.generateAreaSlots(id, body, user.id);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Marketing: Coupons & Plans                                         */
   /* ------------------------------------------------------------------ */
@@ -407,7 +514,7 @@ export class AdminController {
   @Post('refunds')
   @ApiOperation({ summary: 'Issue an administrative refund' })
   createRefund(
-    @Body() body: { paymentId: string; amountMinor: number; reason: string },
+    @Body(zodBody(adminCreateRefundSchema)) body: AdminCreateRefundInput,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.admin.createRefund(body, user.id);
@@ -478,7 +585,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Update ticket status' })
   updateTicket(
     @Param('id') id: string,
-    @Body() body: { status: string; note?: string },
+    @Body(zodBody(adminUpdateTicketStatusSchema)) body: AdminUpdateTicketStatusInput,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.admin.updateTicket(id, body, user.id);
@@ -490,10 +597,10 @@ export class AdminController {
   @ApiOperation({ summary: 'Reply to support ticket' })
   replyTicket(
     @Param('id') id: string,
-    @Body('body') body: string,
+    @Body(zodBody(adminTicketReplySchema)) body: AdminTicketReplyInput,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.admin.replyTicket(id, body, user.id);
+    return this.admin.replyTicket(id, body.body, user.id);
   }
 
   /* ------------------------------------------------------------------ */

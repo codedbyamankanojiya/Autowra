@@ -1,4 +1,5 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, type Invoice as PrismaInvoice, type Payment as PrismaPayment } from '@prisma/client';
 import {
   BookingStatus,
@@ -32,6 +33,7 @@ import {
 } from '../bookings/booking-mapper';
 import { assertTransition, writeStatusHistory } from '../bookings/booking-status';
 import { NotificationsService } from '../notifications/notifications.service';
+import { AssignmentService } from '../partner/assignment.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { SettingsService } from '../settings/settings.service';
 import {
@@ -86,6 +88,7 @@ export class PaymentsService {
     private readonly audit: AuditService,
     private readonly realtime: RealtimeGateway,
     @Inject(PAYMENT_PROVIDER_TOKEN) private readonly provider: PaymentProviderAdapter,
+    @Optional() private readonly assignment?: AssignmentService,
   ) {}
 
   get isSimulated(): boolean {
@@ -614,6 +617,14 @@ export class PaymentsService {
       data: { paymentId, bookingId: detail.id, reference: detail.reference },
     });
     this.realtime.emitBookingUpdate(toRealtimeEvent(detail), [detail.customerId]);
+
+    if (this.assignment) {
+      try {
+        await this.assignment.autoAssign(bookingId);
+      } catch (error) {
+        this.logger.warn(`Auto-assign skipped after payment for ${detail.reference}: ${(error as Error).message}`);
+      }
+    }
   }
 
   private async loadBookingDetail(bookingId: string): Promise<BookingDetail> {
@@ -884,6 +895,94 @@ export class PaymentsService {
       entity: 'Refund',
       entityId: updated.id,
       summary: `Refund of ${amountMinor} issued for booking ${input.bookingId}.`,
+    });
+
+    return toRefundDto(updated);
+  }
+
+  /** Issues an administrative refund (partial or full) for any paid/partially-refunded payment. */
+  async createAdminRefund(input: {
+    paymentId: string;
+    amountMinor?: number;
+    reason: string;
+    actorUserId: string;
+  }): Promise<Refund> {
+    const payment = await this.prisma.payment.findUnique({ where: { id: input.paymentId } });
+    if (!payment) throw AppError.notFound('Payment not found.');
+    if (payment.status !== PaymentStatus.PAID && payment.status !== PaymentStatus.PARTIALLY_REFUNDED) {
+      throw AppError.conflict('INVALID_STATUS_TRANSITION', 'Only paid payments can be refunded.');
+    }
+
+    const refundableMinor = Math.max(0, payment.amountMinor - payment.refundedAmountMinor);
+    if (refundableMinor <= 0) {
+      throw AppError.conflict('CONFLICT', 'This payment has already been fully refunded.');
+    }
+
+    const amountMinor = input.amountMinor ?? refundableMinor;
+    if (amountMinor <= 0 || amountMinor > refundableMinor) {
+      throw AppError.badRequest(
+        'VALIDATION_FAILED',
+        `Refund amount must be between 1 and ${refundableMinor} minor units.`,
+      );
+    }
+
+    const refund = await this.prisma.refund.create({
+      data: {
+        paymentId: payment.id,
+        bookingId: payment.bookingId ?? null,
+        customerId: payment.customerId,
+        amountMinor,
+        status: RefundStatus.REQUESTED,
+        reason: input.reason,
+        requestedByUserId: input.actorUserId,
+        requestedByRole: 'ADMIN',
+        idempotencyKey: `admin-refund:${payment.id}:${randomUUID()}`,
+      },
+    });
+
+    const result = await this.provider.refund({
+      providerPaymentId: payment.providerPaymentId,
+      amountMinor,
+      reason: input.reason,
+    });
+
+    const updated = await this.prisma.refund.update({
+      where: { id: refund.id },
+      data: {
+        status: result.status,
+        providerRefundId: result.providerRefundId,
+        failureReason: result.failureReason,
+        processedAt: result.status === RefundStatus.COMPLETED ? new Date() : null,
+      },
+    });
+
+    const refundedTotal = payment.refundedAmountMinor + amountMinor;
+    await this.prisma.payment.update({
+      where: { id: payment.id },
+      data: {
+        refundedAmountMinor: refundedTotal,
+        status: refundedTotal >= payment.amountMinor ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED,
+      },
+    });
+
+    await this.notifications.notify({
+      userId: payment.customerId,
+      type: NotificationType.REFUND_UPDATE,
+      title: result.status === RefundStatus.COMPLETED ? 'Refund issued' : 'Refund in progress',
+      body:
+        result.status === RefundStatus.COMPLETED
+          ? 'An administrative refund has been issued to your original payment method.'
+          : 'An administrative refund has been initiated and is being processed.',
+      data: { refundId: updated.id, ...(payment.bookingId ? { bookingId: payment.bookingId } : {}) },
+    });
+
+    await this.audit.record({
+      actorUserId: input.actorUserId,
+      actorRole: 'ADMIN',
+      action: 'REFUND',
+      entity: 'Refund',
+      entityId: updated.id,
+      summary: `Admin refund of ${amountMinor} issued on payment ${payment.id}.`,
     });
 
     return toRefundDto(updated);

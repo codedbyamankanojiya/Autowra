@@ -484,6 +484,45 @@ export interface AdminApprovePartnerRequest {
   readonly rejectedDocumentIds?: string[];
 }
 
+export interface AdminUpdatePartnerStatusRequest {
+  readonly status: 'APPROVED' | 'SUSPENDED';
+  readonly reason?: string;
+}
+
+export interface AdminUpdateCustomerStatusRequest {
+  readonly isActive: boolean;
+}
+
+export interface UpsertCategoryRequest {
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly vehicleType: VehicleType;
+  readonly iconKey?: string;
+  readonly isActive: boolean;
+  readonly sortOrder: number;
+}
+
+export interface AdminGenerateSlotsRequest {
+  readonly fromDate?: string;
+  readonly days?: number;
+  readonly startHour?: number;
+  readonly endHour?: number;
+  readonly intervalMinutes?: number;
+  readonly capacity?: number;
+}
+
+export interface AdminCreateRefundRequest {
+  readonly paymentId: string;
+  readonly amountMinor?: number;
+  readonly reason: string;
+}
+
+export interface AdminTicketStatusRequest {
+  readonly status: SupportTicketStatus;
+  readonly note?: string;
+}
+
 export interface AdminReviewDocumentRequest {
   readonly decision: 'APPROVE' | 'REJECT';
   readonly note?: string;
