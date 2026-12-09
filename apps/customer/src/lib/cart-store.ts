@@ -1,11 +1,11 @@
 import { create } from 'zustand';
-import {
-  Vehicle,
-  Service,
-  ServiceAddon,
+import type {
   Address,
   AvailabilitySlot,
   PriceQuoteResponse,
+  Service,
+  ServiceAddon,
+  Vehicle,
 } from '@autowra/shared-types';
 
 interface BookingCartState {
@@ -16,6 +16,8 @@ interface BookingCartState {
   slot: AvailabilitySlot | null;
   bookingDate: string;
   couponCode: string | null;
+  subscriptionId: string | null;
+  notes: string;
   quote: PriceQuoteResponse | null;
 
   setVehicle: (v: Vehicle | null) => void;
@@ -24,6 +26,8 @@ interface BookingCartState {
   setAddress: (a: Address | null) => void;
   setSlot: (slot: AvailabilitySlot | null, date: string) => void;
   setCouponCode: (code: string | null) => void;
+  setSubscriptionId: (id: string | null) => void;
+  setNotes: (notes: string) => void;
   setQuote: (q: PriceQuoteResponse | null) => void;
   reset: () => void;
 }
@@ -36,10 +40,14 @@ export const useBookingCart = create<BookingCartState>((set) => ({
   slot: null,
   bookingDate: '',
   couponCode: null,
+  subscriptionId: null,
+  notes: '',
   quote: null,
 
-  setVehicle: (vehicle) => set({ vehicle, service: null, addons: [], quote: null }),
-  setService: (service) => set({ service, addons: [], quote: null }),
+  setVehicle: (vehicle) =>
+    set({ vehicle, service: null, addons: [], subscriptionId: null, quote: null }),
+  setService: (service) =>
+    set({ service, addons: [], subscriptionId: null, quote: null }),
   toggleAddon: (addon) =>
     set((state) => {
       const exists = state.addons.some((a) => a.id === addon.id);
@@ -50,9 +58,11 @@ export const useBookingCart = create<BookingCartState>((set) => ({
         quote: null,
       };
     }),
-  setAddress: (address) => set({ address }),
+  setAddress: (address) => set({ address, slot: null, quote: null }),
   setSlot: (slot, bookingDate) => set({ slot, bookingDate }),
   setCouponCode: (couponCode) => set({ couponCode, quote: null }),
+  setSubscriptionId: (subscriptionId) => set({ subscriptionId, quote: null }),
+  setNotes: (notes) => set({ notes }),
   setQuote: (quote) => set({ quote }),
   reset: () =>
     set({
@@ -63,6 +73,8 @@ export const useBookingCart = create<BookingCartState>((set) => ({
       slot: null,
       bookingDate: '',
       couponCode: null,
+      subscriptionId: null,
+      notes: '',
       quote: null,
     }),
 }));

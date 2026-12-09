@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl, ActivityIndicator,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useAuth } from '../../lib/auth-context';
 import { api } from '../../lib/api';
 import { Colors } from '../../theme/colors';
@@ -21,7 +21,7 @@ export default function BookingsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchBookings = async () => {
+  const fetchBookings = useCallback(async () => {
     if (!user) { setLoading(false); setRefreshing(false); return; }
     try {
       const res = await api.listBookings();
@@ -32,20 +32,26 @@ export default function BookingsScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [user]);
 
-  useEffect(() => { fetchBookings(); }, [user]);
+  useFocusEffect(
+    useCallback(() => {
+      void fetchBookings();
+    }, [fetchBookings]),
+  );
 
-  const onRefresh = () => { setRefreshing(true); fetchBookings(); };
+  const onRefresh = () => { setRefreshing(true); void fetchBookings(); };
 
   const activeBookings = bookings.filter(
     (b) =>
+      b.status === BookingStatus.PENDING_PAYMENT ||
       b.status === BookingStatus.CONFIRMED ||
       b.status === BookingStatus.ASSIGNED ||
       b.status === BookingStatus.PARTNER_ACCEPTED ||
       b.status === BookingStatus.TRAVELLING ||
       b.status === BookingStatus.ARRIVED ||
-      b.status === BookingStatus.IN_PROGRESS
+      b.status === BookingStatus.IN_PROGRESS ||
+      b.status === BookingStatus.NO_PARTNER_FOUND
   );
 
   const pastBookings = bookings.filter(

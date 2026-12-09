@@ -21,7 +21,7 @@ export default function LoginScreen() {
   const { requestOtp, verifyOtp, loginAsDemo } = useAuth();
 
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
-  const [phone, setPhone] = useState('+919876543210');
+  const [phone, setPhone] = useState('+919000000003');
   const [otp, setOtp] = useState('');
   const [simulatedOtp, setSimulatedOtp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -29,17 +29,16 @@ export default function LoginScreen() {
 
   const handleSendOtp = async () => {
     setError(null);
-    if (!phone.trim()) {
-      setError('Please enter a valid mobile number');
+    if (!phone.trim() || phone.replace(/\D/g, '').length < 12) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
       return;
     }
     setLoading(true);
     const res = await requestOtp(phone);
     setLoading(false);
     if (res.success) {
-      const code = res.simulatedOtp || '123456';
-      setSimulatedOtp(code);
-      setOtp(code);
+      setSimulatedOtp(res.simulatedOtp ?? null);
+      setOtp(res.simulatedOtp ?? '');
       setStep('otp');
     } else {
       setError(res.message);
@@ -63,10 +62,15 @@ export default function LoginScreen() {
   };
 
   const handleQuickDemo = async () => {
+    setError(null);
     setLoading(true);
-    await loginAsDemo();
+    const res = await loginAsDemo();
     setLoading(false);
-    router.replace('/(tabs)');
+    if (res.success) {
+      router.replace('/(tabs)');
+    } else {
+      setError(res.error || 'Could not reach backend for dev demo sign-in.');
+    }
   };
 
   const handleExploreGuest = () => {

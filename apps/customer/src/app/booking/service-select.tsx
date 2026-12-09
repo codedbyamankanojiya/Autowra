@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../../lib/api';
 import { useBookingCart } from '../../lib/cart-store';
@@ -18,52 +18,62 @@ import { Vehicle, Service, VehicleType, formatMinorUnits } from '@autowra/shared
 
 export default function ServiceSelectScreen() {
   const router = useRouter();
-  const { setVehicle, setService } = useBookingCart();
+  const { vehicle: cartVehicle, setVehicle, setService } = useBookingCart();
 
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [services, setServices] = useState<Service[]>([]);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(cartVehicle?.id ?? null);
   const [loadingVehicles, setLoadingVehicles] = useState(true);
   const [loadingServices, setLoadingServices] = useState(true);
 
-  useEffect(() => {
-    loadVehicles();
-  }, []);
-
-  useEffect(() => {
-    loadServices();
-  }, [selectedVehicleId]);
-
-  const loadVehicles = async () => {
+  const loadVehicles = useCallback(async () => {
     try {
       setLoadingVehicles(true);
       const res = await api.listVehicles();
       const items = res.items || [];
       setVehicles(items);
-      if (items.length > 0 && items[0]) {
-        setSelectedVehicleId(items[0].id);
-      }
+      setSelectedVehicleId((prev) => {
+        if (prev && items.some((v) => v.id === prev)) return prev;
+        if (cartVehicle && items.some((v) => v.id === cartVehicle.id)) return cartVehicle.id;
+        return (items.find((v) => v.isDefault) ?? items[0])?.id ?? null;
+      });
     } catch (err) {
       console.error('Failed to load vehicles:', err);
     } finally {
       setLoadingVehicles(false);
     }
-  };
+  }, [cartVehicle]);
 
-  const loadServices = async () => {
-    if (!selectedVehicleId) return;
-    try {
-      setLoadingServices(true);
-      const selectedV = vehicles.find((v) => v.id === selectedVehicleId);
-      const vehicleType = selectedV?.type;
-      const res = await api.listServices(vehicleType ? { vehicleType } : undefined);
-      setServices(res.items || []);
-    } catch (err) {
-      console.error('Failed to load services:', err);
-    } finally {
+  useFocusEffect(
+    useCallback(() => {
+      void loadVehicles();
+    }, [loadVehicles]),
+  );
+
+  useEffect(() => {
+    const selectedV = vehicles.find((v) => v.id === selectedVehicleId);
+    if (!selectedV) {
+      setServices([]);
       setLoadingServices(false);
+      return;
     }
-  };
+    let active = true;
+    setLoadingServices(true);
+    void api
+      .listServices({ vehicleType: selectedV.type })
+      .then((res) => {
+        if (active) setServices(res.items || []);
+      })
+      .catch((err) => {
+        console.error('Failed to load services:', err);
+      })
+      .finally(() => {
+        if (active) setLoadingServices(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedVehicleId, vehicles]);
 
   const handleSelectVehicle = (v: Vehicle) => {
     setSelectedVehicleId(v.id);

@@ -47,8 +47,8 @@ export default function AddonsScreen() {
       }
     }
 
-    loadAddons();
-  }, [service]);
+    void loadAddons();
+  }, [router, service]);
 
   if (!service || !vehicle) {
     return (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,15 +8,22 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { Address, AvailabilitySlot } from '@autowra/shared-types';
 import { useBookingCart } from '../../lib/cart-store';
-import { api } from '../../lib/api';
+import { api, getErrorMessage } from '../../lib/api';
 import { Colors } from '../../theme/colors';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Address, AvailabilitySlot } from '@autowra/shared-types';
+
+function formatLocalYmd(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 export default function SlotPickerScreen() {
   const router = useRouter();
@@ -31,23 +38,22 @@ export default function SlotPickerScreen() {
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [loadingAddresses, setLoadingAddresses] = useState(true);
 
-  // Next 7 days
   const [days, setDays] = useState<{ date: string; dayLabel: string; monthLabel: string }[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [slots, setSlots] = useState<AvailabilitySlot[]>([]);
+  const [availabilityMessage, setAvailabilityMessage] = useState<string | null>(null);
   const [loadingSlots, setLoadingSlots] = useState(false);
 
   useEffect(() => {
-    // Generate next 7 calendar dates
     const dateList: { date: string; dayLabel: string; monthLabel: string }[] = [];
     const now = new Date();
     for (let i = 0; i < 7; i++) {
       const d = new Date(now);
       d.setDate(now.getDate() + i);
-      const isoDate = d.toISOString().split('T')[0]!;
+      const localDate = formatLocalYmd(d);
       const dayLabel = i === 0 ? 'Today' : i === 1 ? 'Tmrw' : d.toLocaleDateString('en-IN', { weekday: 'short' });
       const monthLabel = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-      dateList.push({ date: isoDate, dayLabel, monthLabel });
+      dateList.push({ date: localDate, dayLabel, monthLabel });
     }
     setDays(dateList);
     if (dateList[0]) {
@@ -55,62 +61,64 @@ export default function SlotPickerScreen() {
     }
   }, []);
 
-  // Fetch addresses
-  useEffect(() => {
-    async function loadAddresses() {
-      try {
-        const res = await api.listAddresses();
-        const items = res.items || [];
-        setAddresses(items);
-        if (!selectedAddress && items.length > 0) {
-          const defaultAddr = items.find((a) => a.isDefault) || items[0]!;
-          setAddress(defaultAddr);
-        }
-      } catch (e) {
-        console.warn('Failed loading addresses', e);
-      } finally {
-        setLoadingAddresses(false);
+  const loadAddresses = useCallback(async () => {
+    try {
+      setLoadingAddresses(true);
+      const res = await api.listAddresses();
+      const items = res.items || [];
+      setAddresses(items);
+      if (items.length > 0 && (!selectedAddress || !items.some((a) => a.id === selectedAddress.id))) {
+        const defaultAddr = items.find((a) => a.isDefault) || items[0]!;
+        setAddress(defaultAddr);
       }
+    } catch (e) {
+      console.warn('Failed loading addresses', e);
+    } finally {
+      setLoadingAddresses(false);
     }
-    loadAddresses();
-  }, []);
+  }, [selectedAddress, setAddress]);
 
-  // Fetch slots whenever selectedDate or selectedAddress changes
+  useFocusEffect(
+    useCallback(() => {
+      void loadAddresses();
+    }, [loadAddresses]),
+  );
+
   useEffect(() => {
+    let active = true;
     async function loadSlots() {
-      if (!selectedDate) return;
+      if (!selectedDate || !service || !selectedAddress) {
+        setSlots([]);
+        setAvailabilityMessage(null);
+        return;
+      }
       setLoadingSlots(true);
+      setAvailabilityMessage(null);
       try {
         const res = await api.getAvailability({
-          serviceId: service?.id || '',
+          serviceId: service.id,
           date: selectedDate,
-          addressId: selectedAddress?.id,
+          addressId: selectedAddress.id,
         });
+        if (!active) return;
 
         const dayData = res.days?.find((d) => d.date === selectedDate);
-        if (dayData && dayData.slots) {
-          setSlots(dayData.slots);
-        } else if (res.days && res.days.length > 0 && res.days[0]?.slots) {
-          setSlots(res.days[0].slots);
-        } else {
-          setSlots([]);
-        }
+        setSlots(dayData?.slots ?? []);
+        setAvailabilityMessage(res.message ?? null);
       } catch (e) {
-        console.warn('Failed loading availability slots', e);
-        // Fallback default slots for offline/simulated experience
-        setSlots([
-          { startTime: `${selectedDate}T09:00:00Z`, endTime: `${selectedDate}T10:30:00Z`, capacity: 4, booked: 1, available: true },
-          { startTime: `${selectedDate}T11:00:00Z`, endTime: `${selectedDate}T12:30:00Z`, capacity: 4, booked: 2, available: true },
-          { startTime: `${selectedDate}T14:00:00Z`, endTime: `${selectedDate}T15:30:00Z`, capacity: 4, booked: 0, available: true },
-          { startTime: `${selectedDate}T16:30:00Z`, endTime: `${selectedDate}T18:00:00Z`, capacity: 4, booked: 3, available: true },
-        ]);
+        if (!active) return;
+        setSlots([]);
+        setAvailabilityMessage(getErrorMessage(e, 'Could not fetch live arrival slots.'));
       } finally {
-        setLoadingSlots(false);
+        if (active) setLoadingSlots(false);
       }
     }
 
-    loadSlots();
-  }, [selectedDate, selectedAddress]);
+    void loadSlots();
+    return () => {
+      active = false;
+    };
+  }, [selectedDate, selectedAddress, service]);
 
   const handleContinue = () => {
     if (!selectedAddress) {
@@ -219,7 +227,10 @@ export default function SlotPickerScreen() {
                 <TouchableOpacity
                   key={d.date}
                   activeOpacity={0.8}
-                  onPress={() => setSelectedDate(d.date)}
+                  onPress={() => {
+                    setSelectedDate(d.date);
+                    setSlot(null, d.date);
+                  }}
                   style={[styles.dayCard, isSelected ? styles.dayCardSelected : null]}
                 >
                   <Text style={[styles.dayLabel, isSelected ? styles.dayTextSelected : null]}>
@@ -242,7 +253,9 @@ export default function SlotPickerScreen() {
           ) : slots.length === 0 ? (
             <Card style={styles.emptyCard}>
               <Ionicons name="time-outline" size={28} color={Colors.textMuted} />
-              <Text style={styles.emptyCardText}>No slots open for this date. Please pick another day.</Text>
+              <Text style={styles.emptyCardText}>
+                {availabilityMessage || 'No slots open for this date and location. Try another day.'}
+              </Text>
             </Card>
           ) : (
             <View style={styles.slotsGrid}>

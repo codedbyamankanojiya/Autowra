@@ -1,26 +1,20 @@
 import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  ActivityIndicator,
-  Alert,
-} from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { api } from '../../lib/api';
+import { formatMinorUnits } from '@autowra/shared-types';
+import { api, getErrorMessage } from '../../lib/api';
 import { useBookingCart } from '../../lib/cart-store';
 import { Colors } from '../../theme/colors';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { formatMinorUnits } from '@autowra/shared-types';
 
 export default function PaymentScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
-    bookingId: string;
+    bookingId?: string;
+    subscriptionId?: string;
     paymentId: string;
     amountMinor: string;
     reference: string;
@@ -28,47 +22,52 @@ export default function PaymentScreen() {
 
   const { reset } = useBookingCart();
 
-  const [method, setMethod] = useState<'UPI' | 'CARD' | 'CASH'>('UPI');
+  const [method, setMethod] = useState<'UPI' | 'CARD' | 'NETBANKING'>('UPI');
   const [processing, setProcessing] = useState(false);
 
   const amountMinor = Number(params.amountMinor) || 0;
   const bookingId = params.bookingId || '';
-  const paymentId = params.paymentId || '';
+  const subscriptionId = params.subscriptionId || '';
+  const initialPaymentId = params.paymentId || '';
   const reference = params.reference || '';
 
-  const handlePayNow = async () => {
+  const [activePaymentId, setActivePaymentId] = useState(initialPaymentId);
+
+  const handlePayNow = async (outcome: 'success' | 'failure' = 'success') => {
     setProcessing(true);
     try {
-      if (paymentId) {
-        // Dev simulated payment adapter
-        const res = await api.simulatePayment({
-          paymentId,
-          outcome: 'success',
-        });
-        if (res.verified) {
-          reset();
-          router.replace({
-            pathname: '/booking/success',
-            params: {
-              bookingId,
-              reference,
-            },
-          });
-          return;
-        }
+      let paymentId = activePaymentId;
+      if (!paymentId && bookingId) {
+        const order = await api.createPaymentOrder(bookingId);
+        paymentId = order.paymentId;
+        setActivePaymentId(paymentId);
       }
 
-      // If mock payment not ready or direct completion
+      if (!paymentId) {
+        Alert.alert('Payment Session Unavailable', 'Please go back and re-open payment from Booking Details.');
+        return;
+      }
+
+      const res = await api.simulatePayment({ paymentId, outcome });
+      if (!res.verified) {
+        Alert.alert('Payment Declined', res.message || 'The payment was declined. Please retry.');
+        return;
+      }
+
+      if (subscriptionId) {
+        Alert.alert('Subscription Activated', `${reference} is now active on your account.`, [
+          { text: 'View My Pass', onPress: () => router.replace('/(tabs)/subscriptions') },
+        ]);
+        return;
+      }
+
       reset();
       router.replace({
         pathname: '/booking/success',
-        params: {
-          bookingId,
-          reference,
-        },
+        params: { bookingId, reference },
       });
-    } catch (e: any) {
-      Alert.alert('Payment Error', e?.message || 'Transaction could not be completed.');
+    } catch (e) {
+      Alert.alert('Payment Error', getErrorMessage(e, 'Transaction could not be completed.'));
     } finally {
       setProcessing(false);
     }
@@ -77,90 +76,66 @@ export default function PaymentScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.content}>
-        {/* Development notice */}
         <View style={styles.devNotice}>
           <Ionicons name="information-circle" size={18} color="#0369A1" />
           <Text style={styles.devNoticeText}>
-            Development Sandbox • Payments are safely simulated with mock gateway.
+            Development Sandbox • Simulated payment verification via backend webhook/adapter.
           </Text>
         </View>
 
-        {/* Amount Card */}
         <Card style={styles.amountCard}>
           <Text style={styles.amountLabel}>Total Amount Due</Text>
           <Text style={styles.amountValue}>{formatMinorUnits(amountMinor)}</Text>
-          <Text style={styles.referenceText}>Booking Reference: #{reference}</Text>
+          <Text style={styles.referenceText}>
+            {subscriptionId ? `Pass: ${reference}` : `Booking Reference: #${reference}`}
+          </Text>
         </Card>
 
-        {/* Payment Methods */}
         <View style={styles.methodsSection}>
           <Text style={styles.methodsTitle}>Select Payment Method</Text>
 
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => setMethod('UPI')}
-            style={[styles.methodCard, method === 'UPI' && styles.methodCardActive]}
-          >
-            <View style={styles.iconCircle}>
-              <Ionicons name="flash" size={20} color={Colors.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.methodName}>Instant UPI (GPay / PhonePe / Paytm)</Text>
-              <Text style={styles.methodSubtitle}>Fast, secure doorstep payment confirmation</Text>
-            </View>
-            <Ionicons
-              name={method === 'UPI' ? 'radio-button-on' : 'radio-button-off'}
-              size={20}
-              color={method === 'UPI' ? Colors.primary : Colors.textMuted}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => setMethod('CARD')}
-            style={[styles.methodCard, method === 'CARD' && styles.methodCardActive]}
-          >
-            <View style={styles.iconCircle}>
-              <Ionicons name="card" size={20} color={Colors.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.methodName}>Credit / Debit Card</Text>
-              <Text style={styles.methodSubtitle}>Visa, MasterCard, RuPay accepted</Text>
-            </View>
-            <Ionicons
-              name={method === 'CARD' ? 'radio-button-on' : 'radio-button-off'}
-              size={20}
-              color={method === 'CARD' ? Colors.primary : Colors.textMuted}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => setMethod('CASH')}
-            style={[styles.methodCard, method === 'CASH' && styles.methodCardActive]}
-          >
-            <View style={styles.iconCircle}>
-              <Ionicons name="cash" size={20} color={Colors.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.methodName}>Cash / UPI After Service</Text>
-              <Text style={styles.methodSubtitle}>Pay directly to specialist upon wash completion</Text>
-            </View>
-            <Ionicons
-              name={method === 'CASH' ? 'radio-button-on' : 'radio-button-off'}
-              size={20}
-              color={method === 'CASH' ? Colors.primary : Colors.textMuted}
-            />
-          </TouchableOpacity>
+          {[
+            { id: 'UPI' as const, label: 'UPI (GPay, PhonePe, Paytm)', icon: 'qr-code-outline' as const },
+            { id: 'CARD' as const, label: 'Credit / Debit Card', icon: 'card-outline' as const },
+            { id: 'NETBANKING' as const, label: 'Net Banking', icon: 'business-outline' as const },
+          ].map((item) => {
+            const selected = method === item.id;
+            return (
+              <TouchableOpacity
+                key={item.id}
+                activeOpacity={0.8}
+                onPress={() => setMethod(item.id)}
+                style={[styles.methodRow, selected && styles.methodRowSelected]}
+              >
+                <View style={styles.methodLeft}>
+                  <Ionicons name={item.icon} size={22} color={selected ? Colors.primary : Colors.textSecondary} />
+                  <Text style={styles.methodText}>{item.label}</Text>
+                </View>
+                <Ionicons
+                  name={selected ? 'radio-button-on' : 'radio-button-off'}
+                  size={20}
+                  color={selected ? Colors.primary : Colors.textMuted}
+                />
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
-        <Button
-          title={`Pay ${formatMinorUnits(amountMinor)}`}
-          size="lg"
-          loading={processing}
-          onPress={handlePayNow}
-          style={{ marginTop: 'auto' }}
-        />
+        <View style={{ marginTop: 'auto', gap: 10 }}>
+          <Button
+            title={`Pay ${formatMinorUnits(amountMinor)}`}
+            size="lg"
+            loading={processing}
+            onPress={() => void handlePayNow('success')}
+          />
+          <Button
+            title="Simulate Payment Failure (Test Retry)"
+            variant="outline"
+            size="sm"
+            disabled={processing}
+            onPress={() => void handlePayNow('failure')}
+          />
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -168,7 +143,7 @@ export default function PaymentScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
-  content: { flex: 1, padding: 20 },
+  content: { flex: 1, padding: 16, gap: 16 },
   devNotice: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -176,40 +151,25 @@ const styles = StyleSheet.create({
     backgroundColor: '#E0F2FE',
     padding: 12,
     borderRadius: 10,
-    marginBottom: 16,
   },
-  devNoticeText: { fontSize: 12, color: '#0369A1', fontWeight: '500', flex: 1 },
-  amountCard: {
-    alignItems: 'center',
-    padding: 24,
-    backgroundColor: '#0B1220',
-    borderColor: '#1E293B',
-    marginBottom: 24,
-  },
-  amountLabel: { fontSize: 12, color: '#94A3B8', textTransform: 'uppercase', fontWeight: '700' },
-  amountValue: { fontSize: 32, fontWeight: '800', color: '#FFFFFF', marginVertical: 6 },
-  referenceText: { fontSize: 13, color: '#38BDF8', fontFamily: 'monospace' },
-  methodsSection: { gap: 12, marginBottom: 24 },
-  methodsTitle: { fontSize: 15, fontWeight: '800', color: Colors.text, marginBottom: 4 },
-  methodCard: {
+  devNoticeText: { fontSize: 12, color: '#0369A1', fontWeight: '600', flex: 1 },
+  amountCard: { padding: 20, alignItems: 'center' },
+  amountLabel: { fontSize: 12, color: Colors.textSecondary, fontWeight: '600' },
+  amountValue: { fontSize: 32, fontWeight: '800', color: Colors.text, marginVertical: 4 },
+  referenceText: { fontSize: 13, fontWeight: '700', color: Colors.primary },
+  methodsSection: { gap: 10 },
+  methodsTitle: { fontSize: 14, fontWeight: '800', color: Colors.text },
+  methodRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: Colors.border,
     padding: 14,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1.5,
-    borderColor: Colors.border,
   },
-  methodCardActive: { borderColor: Colors.primary, backgroundColor: '#F8FAFF' },
-  iconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: Colors.primaryLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  methodName: { fontSize: 14, fontWeight: '700', color: Colors.text },
-  methodSubtitle: { fontSize: 11, color: Colors.textSecondary, marginTop: 2 },
+  methodRowSelected: { borderColor: Colors.primary, backgroundColor: Colors.primaryLight },
+  methodLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  methodText: { fontSize: 14, fontWeight: '600', color: Colors.text },
 });

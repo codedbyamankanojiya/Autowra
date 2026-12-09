@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -12,12 +12,18 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  CustomerSubscription,
+  PaymentMethod,
+  PriceBreakdown,
+  SubscriptionStatus,
+  formatMinorUnits,
+} from '@autowra/shared-types';
 import { useBookingCart } from '../../lib/cart-store';
-import { api } from '../../lib/api';
+import { api, getErrorMessage } from '../../lib/api';
 import { Colors } from '../../theme/colors';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { PriceBreakdown, formatMinorUnits, PaymentMethod } from '@autowra/shared-types';
 
 export default function ReviewBookingScreen() {
   const router = useRouter();
@@ -27,87 +33,101 @@ export default function ReviewBookingScreen() {
     addons,
     address,
     slot,
-    bookingDate,
     couponCode,
     setCouponCode,
+    subscriptionId,
+    setSubscriptionId,
+    notes,
+    setNotes,
     reset,
   } = useBookingCart();
 
   const [breakdown, setBreakdown] = useState<PriceBreakdown | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(true);
+  const [eligibleSubs, setEligibleSubs] = useState<CustomerSubscription[]>([]);
+
   const [inputCoupon, setInputCoupon] = useState(couponCode || '');
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [couponSuccess, setCouponSuccess] = useState<string | null>(null);
+
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(PaymentMethod.UPI);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    async function fetchQuote() {
-      if (!service || !vehicle || !address || !slot) {
-        return;
+    let active = true;
+    async function loadSubscriptions() {
+      if (!service || !vehicle) return;
+      try {
+        const res = await api.listMySubscriptions();
+        if (!active) return;
+        const activeList = (res.items || []).filter(
+          (sub) => sub.status === SubscriptionStatus.ACTIVE && sub.visitsRemaining > 0,
+        );
+        setEligibleSubs(activeList);
+      } catch {
+        // non-blocking
       }
+    }
+    void loadSubscriptions();
+    return () => {
+      active = false;
+    };
+  }, [service, vehicle]);
+
+  useEffect(() => {
+    let active = true;
+    async function fetchQuote() {
+      if (!service || !vehicle || !address || !slot) return;
       setLoadingQuote(true);
+      setQuoteError(null);
       try {
         const res = await api.quotePrice({
           serviceId: service.id,
           vehicleId: vehicle.id,
+          addressId: address.id,
           addonIds: addons.map((a) => a.id),
           couponCode: couponCode || undefined,
+          subscriptionId: subscriptionId || undefined,
         });
-        setBreakdown(res.breakdown);
-      } catch (err: any) {
-        console.warn('Failed calculating price quote', err);
-        // Fallback breakdown
-        const base = service.basePriceMinor || 49900;
-        const addTotal = addons.reduce((sum, a) => sum + a.priceMinor, 0);
-        const subtotal = base + addTotal;
-        const tax = Math.round(subtotal * 0.18);
-        setBreakdown({
-          currency: 'INR',
-          baseAmountMinor: base,
-          sizeAdjustmentMinor: 0,
-          addonsAmountMinor: addTotal,
-          subtotalMinor: subtotal,
-          discountMinor: 0,
-          couponCode: null,
-          taxableAmountMinor: subtotal,
-          taxPercent: 18,
-          taxAmountMinor: tax,
-          platformFeeMinor: 4900,
-          visitFeeMinor: 2900,
-          totalMinor: subtotal + tax + 4900 + 2900,
-          lines: [],
-        });
+        if (active) setBreakdown(res.breakdown);
+      } catch (err) {
+        if (active) {
+          setBreakdown(null);
+          setQuoteError(getErrorMessage(err, 'Unable to compute server price quote.'));
+        }
       } finally {
-        setLoadingQuote(false);
+        if (active) setLoadingQuote(false);
       }
     }
-
-    fetchQuote();
-  }, [service, vehicle, addons, couponCode]);
+    void fetchQuote();
+    return () => {
+      active = false;
+    };
+  }, [service, vehicle, address, slot, addons, couponCode, subscriptionId]);
 
   const handleApplyCoupon = async () => {
     if (!inputCoupon.trim() || !service || !vehicle) return;
     setValidatingCoupon(true);
     setCouponError(null);
     setCouponSuccess(null);
-
     try {
+      const code = inputCoupon.trim().toUpperCase();
       const res = await api.validateCoupon({
-        code: inputCoupon.trim().toUpperCase(),
+        code,
         serviceId: service.id,
         vehicleId: vehicle.id,
         addonIds: addons.map((a) => a.id),
       });
-
       if (res.valid) {
-        setCouponCode(inputCoupon.trim().toUpperCase());
-        setCouponSuccess(`Coupon applied! ${formatMinorUnits(res.discountMinor)} discount.`);
+        setCouponCode(code);
+        setCouponSuccess(`Coupon applied! ${formatMinorUnits(res.discountMinor)} saved.`);
       } else {
-        setCouponError(res.message || 'Invalid or expired coupon code.');
+        setCouponError(res.message || 'Invalid or ineligible coupon.');
       }
-    } catch (e: any) {
-      setCouponError(e?.message || 'Failed validating coupon.');
+    } catch (e) {
+      setCouponError(getErrorMessage(e, 'Failed validating coupon.'));
     } finally {
       setValidatingCoupon(false);
     }
@@ -115,13 +135,13 @@ export default function ReviewBookingScreen() {
 
   const handleConfirmAndPay = async () => {
     if (!service || !vehicle || !address || !slot) {
-      Alert.alert('Incomplete Details', 'Please complete all steps before confirming.');
+      Alert.alert('Incomplete Details', 'Please complete all booking steps before confirming.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const idempotencyKey = `booking-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const idempotencyKey = `bkg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const res = await api.createBooking({
         serviceId: service.id,
         vehicleId: vehicle.id,
@@ -129,23 +149,36 @@ export default function ReviewBookingScreen() {
         scheduledStart: slot.startTime,
         addonIds: addons.map((a) => a.id),
         couponCode: couponCode || undefined,
-        paymentMethod: PaymentMethod.UPI,
+        subscriptionId: subscriptionId || undefined,
+        notes: notes.trim() || undefined,
+        paymentMethod,
         idempotencyKey,
       });
 
       if (res.booking) {
+        if (res.booking.totalMinor === 0 || paymentMethod === PaymentMethod.CASH_AFTER_SERVICE || !res.payment) {
+          const bookingId = res.booking.id;
+          const reference = res.booking.reference;
+          reset();
+          router.replace({
+            pathname: '/booking/success',
+            params: { bookingId, reference },
+          });
+          return;
+        }
+
         router.push({
           pathname: '/booking/payment',
           params: {
             bookingId: res.booking.id,
-            paymentId: res.payment?.paymentId || '',
+            paymentId: res.payment.paymentId,
             amountMinor: String(res.booking.totalMinor),
             reference: res.booking.reference,
           },
         });
       }
-    } catch (err: any) {
-      Alert.alert('Booking Error', err?.message || 'Failed to initialize booking.');
+    } catch (err) {
+      Alert.alert('Booking Error', getErrorMessage(err, 'Failed to confirm booking.'));
     } finally {
       setSubmitting(false);
     }
@@ -167,22 +200,18 @@ export default function ReviewBookingScreen() {
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Service & Vehicle Card */}
         <Card style={styles.card}>
           <Text style={styles.cardHeaderTitle}>Service Details</Text>
           <View style={styles.rowBetween}>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.boldText}>{service.name}</Text>
               <Text style={styles.subText}>
-                {vehicle.make} {vehicle.model} • {vehicle.registrationNumber || 'Reg pending'}
+                {vehicle.make} {vehicle.model} ({vehicle.size})
               </Text>
             </View>
-            <Text style={styles.primaryPriceText}>
-              {formatMinorUnits(service.basePriceMinor)}
-            </Text>
+            <Text style={styles.primaryPriceText}>{formatMinorUnits(service.basePriceMinor)}</Text>
           </View>
-
-          {addons.length > 0 && (
+          {addons.length > 0 ? (
             <View style={styles.addonsBox}>
               <Text style={styles.addonsHeader}>Selected Add-ons:</Text>
               {addons.map((a) => (
@@ -192,10 +221,9 @@ export default function ReviewBookingScreen() {
                 </View>
               ))}
             </View>
-          )}
+          ) : null}
         </Card>
 
-        {/* Schedule & Address Card */}
         <Card style={styles.card}>
           <Text style={styles.cardHeaderTitle}>Doorstep Appointment</Text>
           <View style={styles.infoRow}>
@@ -211,7 +239,17 @@ export default function ReviewBookingScreen() {
           <View style={styles.infoRow}>
             <Ionicons name="time" size={16} color={Colors.primary} />
             <Text style={styles.infoText}>
-              {new Date(slot.startTime).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })} - {new Date(slot.endTime).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })}
+              {new Date(slot.startTime).toLocaleTimeString('en-IN', {
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+              })}{' '}
+              –{' '}
+              {new Date(slot.endTime).toLocaleTimeString('en-IN', {
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+              })}
             </Text>
           </View>
           <View style={styles.infoRow}>
@@ -222,7 +260,40 @@ export default function ReviewBookingScreen() {
           </View>
         </Card>
 
-        {/* Promo Coupon Card */}
+        <Card style={styles.card}>
+          <Text style={styles.cardHeaderTitle}>Instructions for Specialist (Optional)</Text>
+          <TextInput
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="e.g. Parked in Basement B2 slot 44, call upon gate arrival..."
+            multiline
+            numberOfLines={2}
+            style={styles.notesInput}
+          />
+        </Card>
+
+        {eligibleSubs.length > 0 ? (
+          <Card style={styles.card}>
+            <Text style={styles.cardHeaderTitle}>Autowra Wash Pass Available</Text>
+            {eligibleSubs.map((sub) => {
+              const applied = subscriptionId === sub.id;
+              return (
+                <TouchableOpacity
+                  key={sub.id}
+                  onPress={() => setSubscriptionId(applied ? null : sub.id)}
+                  style={[styles.payMethodRow, applied && styles.payMethodActive]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.boldText}>{sub.planName}</Text>
+                    <Text style={styles.subText}>{sub.visitsRemaining} wash(es) remaining</Text>
+                  </View>
+                  <Text style={styles.applyText}>{applied ? 'Applied ✓' : 'Use 1 Visit'}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </Card>
+        ) : null}
+
         <Card style={styles.card}>
           <Text style={styles.cardHeaderTitle}>Promotions & Coupons</Text>
           <View style={styles.couponRow}>
@@ -233,59 +304,91 @@ export default function ReviewBookingScreen() {
               autoCapitalize="characters"
               style={styles.couponInput}
             />
-            <Button
-              title="Apply"
-              size="sm"
-              loading={validatingCoupon}
-              onPress={handleApplyCoupon}
-            />
+            <Button title="Apply" size="sm" loading={validatingCoupon} onPress={() => void handleApplyCoupon()} />
           </View>
-          {couponSuccess && <Text style={styles.couponSuccessText}>{couponSuccess}</Text>}
-          {couponError && <Text style={styles.couponErrorText}>{couponError}</Text>}
+          {couponSuccess ? <Text style={styles.couponSuccessText}>{couponSuccess}</Text> : null}
+          {couponError ? <Text style={styles.couponErrorText}>{couponError}</Text> : null}
         </Card>
 
-        {/* Official Price Breakdown Card */}
+        <Card style={styles.card}>
+          <Text style={styles.cardHeaderTitle}>Payment Method</Text>
+          <View style={{ gap: 8 }}>
+            {[
+              { value: PaymentMethod.UPI, label: 'UPI / GPay / PhonePe' },
+              { value: PaymentMethod.CARD, label: 'Credit / Debit Card' },
+              { value: PaymentMethod.CASH_AFTER_SERVICE, label: 'Pay After Wash (Cash / QR)' },
+            ].map((pm) => {
+              const selected = paymentMethod === pm.value;
+              return (
+                <TouchableOpacity
+                  key={pm.value}
+                  onPress={() => setPaymentMethod(pm.value)}
+                  style={[styles.payMethodRow, selected && styles.payMethodActive]}
+                >
+                  <Text style={styles.payMethodLabel}>{pm.label}</Text>
+                  <Ionicons
+                    name={selected ? 'radio-button-on' : 'radio-button-off'}
+                    size={20}
+                    color={selected ? Colors.primary : Colors.textMuted}
+                  />
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </Card>
+
         <Card style={styles.card}>
           <Text style={styles.cardHeaderTitle}>Bill Breakdown</Text>
           {loadingQuote ? (
             <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: 12 }} />
+          ) : quoteError ? (
+            <Text style={styles.couponErrorText}>{quoteError}</Text>
           ) : breakdown ? (
             <View style={styles.billLines}>
               <View style={styles.billLine}>
                 <Text style={styles.billLineLabel}>Base Package</Text>
                 <Text style={styles.billLineValue}>{formatMinorUnits(breakdown.baseAmountMinor)}</Text>
               </View>
-              {breakdown.addonsAmountMinor > 0 && (
+              {breakdown.sizeAdjustmentMinor !== 0 ? (
+                <View style={styles.billLine}>
+                  <Text style={styles.billLineLabel}>Vehicle Size Adjustment ({vehicle.size})</Text>
+                  <Text style={styles.billLineValue}>
+                    {breakdown.sizeAdjustmentMinor > 0 ? '+' : ''}
+                    {formatMinorUnits(breakdown.sizeAdjustmentMinor)}
+                  </Text>
+                </View>
+              ) : null}
+              {breakdown.addonsAmountMinor > 0 ? (
                 <View style={styles.billLine}>
                   <Text style={styles.billLineLabel}>Add-ons Subtotal</Text>
                   <Text style={styles.billLineValue}>{formatMinorUnits(breakdown.addonsAmountMinor)}</Text>
                 </View>
-              )}
-              {breakdown.discountMinor > 0 && (
+              ) : null}
+              {breakdown.discountMinor > 0 ? (
                 <View style={styles.billLine}>
-                  <Text style={[styles.billLineLabel, { color: Colors.success }]}>Coupon Discount</Text>
+                  <Text style={[styles.billLineLabel, { color: Colors.success }]}>
+                    Discounts{breakdown.couponCode ? ` (${breakdown.couponCode})` : ''}
+                  </Text>
                   <Text style={[styles.billLineValue, { color: Colors.success }]}>
                     -{formatMinorUnits(breakdown.discountMinor)}
                   </Text>
                 </View>
-              )}
+              ) : null}
               <View style={styles.billLine}>
-                <Text style={styles.billLineLabel}>Doorstep Visit Logistics Fee</Text>
+                <Text style={styles.billLineLabel}>Doorstep Visit Fee</Text>
                 <Text style={styles.billLineValue}>{formatMinorUnits(breakdown.visitFeeMinor)}</Text>
               </View>
               <View style={styles.billLine}>
-                <Text style={styles.billLineLabel}>Platform Convenience Fee</Text>
+                <Text style={styles.billLineLabel}>Platform Fee</Text>
                 <Text style={styles.billLineValue}>{formatMinorUnits(breakdown.platformFeeMinor)}</Text>
               </View>
               <View style={styles.billLine}>
-                <Text style={styles.billLineLabel}>GST (18% Goods & Service Tax)</Text>
+                <Text style={styles.billLineLabel}>GST ({breakdown.taxPercent}%)</Text>
                 <Text style={styles.billLineValue}>{formatMinorUnits(breakdown.taxAmountMinor)}</Text>
               </View>
-
               <View style={styles.divider} />
-
               <View style={styles.billTotalRow}>
-                <Text style={styles.billTotalLabel}>Grand Total (Incl. Taxes)</Text>
+                <Text style={styles.billTotalLabel}>Grand Total</Text>
                 <Text style={styles.billTotalAmount}>{formatMinorUnits(breakdown.totalMinor)}</Text>
               </View>
             </View>
@@ -293,7 +396,6 @@ export default function ReviewBookingScreen() {
         </Card>
       </ScrollView>
 
-      {/* Footer Confirm CTA */}
       <View style={styles.footer}>
         <View>
           <Text style={styles.footerTotalLabel}>Total Payable</Text>
@@ -302,10 +404,15 @@ export default function ReviewBookingScreen() {
           </Text>
         </View>
         <Button
-          title="Proceed to Payment"
+          title={
+            breakdown && (breakdown.totalMinor === 0 || paymentMethod === PaymentMethod.CASH_AFTER_SERVICE)
+              ? 'Confirm Booking'
+              : 'Proceed to Payment'
+          }
           size="lg"
           loading={submitting}
-          onPress={handleConfirmAndPay}
+          disabled={loadingQuote || !breakdown}
+          onPress={() => void handleConfirmAndPay()}
           style={{ flex: 1 }}
         />
       </View>
@@ -315,55 +422,74 @@ export default function ReviewBookingScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
-  scrollContent: { padding: 16, paddingBottom: 24, gap: 14 },
-  centerContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  errorText: { fontSize: 16, color: Colors.textSecondary, fontWeight: '600' },
+  centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
+  errorText: { color: Colors.danger, fontSize: 15, fontWeight: '600' },
+  scrollContent: { padding: 16, gap: 14, paddingBottom: 32 },
   card: { padding: 16 },
-  cardHeaderTitle: { fontSize: 14, fontWeight: '800', color: Colors.text, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 12 },
+  cardHeaderTitle: { fontSize: 13, fontWeight: '800', color: Colors.textSecondary, textTransform: 'uppercase', marginBottom: 10 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  boldText: { fontSize: 16, fontWeight: '800', color: Colors.text },
+  boldText: { fontSize: 15, fontWeight: '700', color: Colors.text },
   subText: { fontSize: 12, color: Colors.textSecondary, marginTop: 2 },
-  primaryPriceText: { fontSize: 17, fontWeight: '800', color: Colors.primary },
-  addonsBox: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 4 },
-  addonsHeader: { fontSize: 11, fontWeight: '700', color: Colors.textMuted },
-  addonLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  addonName: { fontSize: 12, color: Colors.text },
-  addonPrice: { fontSize: 12, fontWeight: '700', color: Colors.text },
+  primaryPriceText: { fontSize: 16, fontWeight: '800', color: Colors.primary },
+  addonsBox: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 4 },
+  addonsHeader: { fontSize: 12, fontWeight: '700', color: Colors.textSecondary },
+  addonLine: { flexDirection: 'row', justifyContent: 'space-between' },
+  addonName: { fontSize: 13, color: Colors.text },
+  addonPrice: { fontSize: 13, fontWeight: '600', color: Colors.text },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  infoText: { fontSize: 13, color: Colors.text, fontWeight: '500', flex: 1 },
-  couponRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  couponInput: {
-    flex: 1,
-    height: 44,
+  infoText: { fontSize: 13, color: Colors.text, flex: 1 },
+  notesInput: {
     borderWidth: 1,
     borderColor: Colors.border,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    fontSize: 14,
-    fontFamily: 'monospace',
-    fontWeight: '700',
-    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    padding: 10,
+    fontSize: 13,
+    minHeight: 56,
+    textAlignVertical: 'top',
+    color: Colors.text,
   },
-  couponSuccessText: { color: Colors.success, fontSize: 12, fontWeight: '700', marginTop: 6 },
-  couponErrorText: { color: Colors.danger, fontSize: 12, fontWeight: '600', marginTop: 6 },
+  couponRow: { flexDirection: 'row', gap: 8 },
+  couponInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 40,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  couponSuccessText: { fontSize: 12, color: Colors.success, fontWeight: '600', marginTop: 6 },
+  couponErrorText: { fontSize: 12, color: Colors.danger, fontWeight: '600', marginTop: 6 },
+  payMethodRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  payMethodActive: { borderColor: Colors.primary, backgroundColor: Colors.primaryLight },
+  payMethodLabel: { fontSize: 13, fontWeight: '700', color: Colors.text },
+  applyText: { fontSize: 12, fontWeight: '800', color: Colors.primary },
   billLines: { gap: 8 },
-  billLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  billLine: { flexDirection: 'row', justifyContent: 'space-between' },
   billLineLabel: { fontSize: 13, color: Colors.textSecondary },
   billLineValue: { fontSize: 13, fontWeight: '600', color: Colors.text },
-  divider: { height: 1, backgroundColor: Colors.border, marginVertical: 6 },
-  billTotalRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4 },
+  divider: { height: 1, backgroundColor: Colors.border, marginVertical: 4 },
+  billTotalRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   billTotalLabel: { fontSize: 15, fontWeight: '800', color: Colors.text },
   billTotalAmount: { fontSize: 18, fontWeight: '800', color: Colors.primary },
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 16,
     padding: 16,
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: Colors.border,
-    gap: 16,
   },
-  footerTotalLabel: { fontSize: 11, color: Colors.textMuted, fontWeight: '700', textTransform: 'uppercase' },
-  footerTotalAmount: { fontSize: 18, fontWeight: '800', color: Colors.primary },
+  footerTotalLabel: { fontSize: 11, color: Colors.textSecondary, fontWeight: '600' },
+  footerTotalAmount: { fontSize: 18, fontWeight: '800', color: Colors.text },
 });

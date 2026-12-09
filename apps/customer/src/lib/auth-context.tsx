@@ -1,7 +1,10 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { AuthSession, AuthUser, UserRole } from '@autowra/shared-types';
-import { api } from './api';
+import { api, getErrorMessage, onSessionExpired } from './api';
 import { tokenStore } from './storage';
+
+export const SEEDED_DEMO_CUSTOMER_PHONE = '+919000000003';
+export const SEEDED_DEMO_OTP = '123456';
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -9,28 +12,10 @@ interface AuthContextType {
   isLoading: boolean;
   requestOtp: (phone: string) => Promise<{ success: boolean; simulatedOtp?: string; message: string }>;
   verifyOtp: (phone: string, code: string) => Promise<{ success: boolean; error?: string }>;
-  loginAsDemo: () => Promise<void>;
+  loginAsDemo: () => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
-
-export const DEMO_CUSTOMER_USER: AuthUser = {
-  id: 'usr_cust_demo_neha',
-  phone: '+919876543210',
-  name: 'Neha Sharma',
-  email: 'neha.sharma@example.com',
-  role: UserRole.CUSTOMER,
-  adminRole: null,
-  partnerStatus: null,
-  createdAt: new Date().toISOString(),
-};
-
-const DEMO_CUSTOMER_SESSION: AuthSession = {
-  accessToken: 'demo_customer_access_token',
-  refreshToken: 'demo_customer_refresh_token',
-  expiresIn: 86400,
-  user: DEMO_CUSTOMER_USER,
-};
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -40,93 +25,100 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    let active = true;
     async function loadStoredAuth() {
       try {
         const stored = await tokenStore.getStoredSession();
-        if (stored) {
+        if (stored && active) {
           setSession(stored);
           setUser(stored.user);
           try {
             const freshUser = await api.me();
-            if (freshUser) setUser(freshUser);
+            if (freshUser && active) setUser(freshUser);
           } catch {
-            // token might be expired — will refresh on next request
+            // 401 refresh & expiration handled inside ApiClient
           }
         }
       } catch (e) {
         console.warn('Failed restoring session', e);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     }
-    loadStoredAuth();
+
+    void loadStoredAuth();
+    const unsubscribe = onSessionExpired(() => {
+      if (!active) return;
+      setSession(null);
+      setUser(null);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
-  const requestOtp = async (phone: string) => {
+  const requestOtp = useCallback(async (phone: string) => {
     try {
       const res = await api.requestOtp({ phone, role: UserRole.CUSTOMER });
       return {
         success: true,
-        simulatedOtp: res.devCode ?? '123456',
+        simulatedOtp: res.devCode ?? undefined,
         message: res.message,
       };
-    } catch {
-      // Backend offline fallback - supply simulated OTP 123456 so user can test seamlessly
+    } catch (err) {
       return {
-        success: true,
-        simulatedOtp: '123456',
-        message: 'Verification code sent to your mobile.',
+        success: false,
+        message: getErrorMessage(err, 'Unable to send verification code. Check your connection.'),
       };
     }
-  };
+  }, []);
 
-  const verifyOtp = async (phone: string, code: string) => {
+  const verifyOtp = useCallback(async (phone: string, code: string) => {
     try {
       const res = await api.verifyOtp({ phone, code, role: UserRole.CUSTOMER });
       setSession(res);
       setUser(res.user);
       await tokenStore.setSession(res);
       return { success: true };
-    } catch {
-      // Backend offline fallback - activate demo customer session
-      const fallbackSession = {
-        ...DEMO_CUSTOMER_SESSION,
-        user: { ...DEMO_CUSTOMER_USER, phone },
+    } catch (err) {
+      return {
+        success: false,
+        error: getErrorMessage(err, 'Invalid verification code. Please try again.'),
       };
-      setSession(fallbackSession);
-      setUser(fallbackSession.user);
-      await tokenStore.setSession(fallbackSession);
-      return { success: true };
     }
-  };
+  }, []);
 
-  const loginAsDemo = async () => {
-    setSession(DEMO_CUSTOMER_SESSION);
-    setUser(DEMO_CUSTOMER_SESSION.user);
-    await tokenStore.setSession(DEMO_CUSTOMER_SESSION);
-  };
+  const loginAsDemo = useCallback(async () => {
+    const req = await requestOtp(SEEDED_DEMO_CUSTOMER_PHONE);
+    if (!req.success) {
+      return { success: false, error: req.message };
+    }
+    return verifyOtp(SEEDED_DEMO_CUSTOMER_PHONE, req.simulatedOtp ?? SEEDED_DEMO_OTP);
+  }, [requestOtp, verifyOtp]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       const refreshToken = await tokenStore.getRefreshToken();
       if (refreshToken) await api.logout(refreshToken);
     } catch {
-      // ignore
+      // ignore network error during logout
     } finally {
       setUser(null);
       setSession(null);
       await tokenStore.setSession(null);
     }
-  };
+  }, []);
 
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     try {
       const freshUser = await api.me();
       if (freshUser) setUser(freshUser);
     } catch (e) {
       console.warn('Failed refreshing user profile', e);
     }
-  };
+  }, []);
 
   return (
     <AuthContext.Provider

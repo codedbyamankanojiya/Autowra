@@ -1,27 +1,37 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { BookingStatus } from '@autowra/shared-types';
-import { Colors } from '../../theme/colors';
 import { Ionicons } from '@expo/vector-icons';
+import { Colors } from '../../theme/colors';
 
 interface TimelineProps {
   status: BookingStatus;
 }
 
-const STEPS: Array<{ key: BookingStatus[]; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
-  { key: [BookingStatus.CONFIRMED, BookingStatus.ASSIGNED], label: 'Confirmed', icon: 'checkmark-circle' },
-  { key: [BookingStatus.ASSIGNED, BookingStatus.TRAVELLING], label: 'On The Way', icon: 'car-sport' },
-  { key: [BookingStatus.ARRIVED, BookingStatus.IN_PROGRESS], label: 'At Doorstep', icon: 'location' },
-  { key: [BookingStatus.IN_PROGRESS], label: 'Washing', icon: 'water' },
-  { key: [BookingStatus.COMPLETED], label: 'Finished', icon: 'sparkles' },
+const STEPS: Array<{ label: string; icon: keyof typeof Ionicons.glyphMap }> = [
+  { label: 'Confirmed', icon: 'checkmark-circle' },
+  { label: 'Assigned', icon: 'person-add' },
+  { label: 'On Way', icon: 'car-sport' },
+  { label: 'Arrived', icon: 'location' },
+  { label: 'Washing', icon: 'water' },
+  { label: 'Done', icon: 'sparkles' },
 ];
 
 export function BookingStatusTimeline({ status }: TimelineProps) {
   if (status === BookingStatus.CANCELLED) {
     return (
-      <View style={styles.cancelledBox}>
+      <View style={styles.alertBoxDanger}>
         <Ionicons name="close-circle" size={20} color={Colors.danger} />
-        <Text style={styles.cancelledText}>This booking has been cancelled.</Text>
+        <Text style={styles.alertTextDanger}>This booking has been cancelled.</Text>
+      </View>
+    );
+  }
+
+  if (status === BookingStatus.PENDING_PAYMENT) {
+    return (
+      <View style={styles.alertBoxWarning}>
+        <Ionicons name="card-outline" size={20} color={Colors.warning} />
+        <Text style={styles.alertTextWarning}>Awaiting payment completion to confirm this slot.</Text>
       </View>
     );
   }
@@ -29,18 +39,19 @@ export function BookingStatusTimeline({ status }: TimelineProps) {
   const getStepIndex = (current: BookingStatus): number => {
     switch (current) {
       case BookingStatus.CONFIRMED:
+      case BookingStatus.NO_PARTNER_FOUND:
         return 0;
       case BookingStatus.ASSIGNED:
       case BookingStatus.PARTNER_ACCEPTED:
         return 1;
       case BookingStatus.TRAVELLING:
-        return 1;
-      case BookingStatus.ARRIVED:
         return 2;
-      case BookingStatus.IN_PROGRESS:
+      case BookingStatus.ARRIVED:
         return 3;
-      case BookingStatus.COMPLETED:
+      case BookingStatus.IN_PROGRESS:
         return 4;
+      case BookingStatus.COMPLETED:
+        return 5;
       default:
         return 0;
     }
@@ -50,6 +61,15 @@ export function BookingStatusTimeline({ status }: TimelineProps) {
 
   return (
     <View style={styles.container}>
+      {status === BookingStatus.NO_PARTNER_FOUND ? (
+        <View style={[styles.alertBoxWarning, { marginBottom: 12 }]}>
+          <Ionicons name="time-outline" size={18} color={Colors.warning} />
+          <Text style={styles.alertTextWarning}>
+            All nearby partners are busy right now. Dispatch is prioritizing your booking.
+          </Text>
+        </View>
+      ) : null}
+
       <View style={styles.stepsRow}>
         {STEPS.map((step, idx) => {
           const isDone = idx < currentIndex;
@@ -68,7 +88,7 @@ export function BookingStatusTimeline({ status }: TimelineProps) {
                     },
                   ]}
                 >
-                  <Ionicons name={step.icon} size={14} color={color} />
+                  <Ionicons name={step.icon} size={13} color={color} />
                 </View>
                 <Text
                   style={[
@@ -78,19 +98,20 @@ export function BookingStatusTimeline({ status }: TimelineProps) {
                       fontWeight: isCurrent ? '700' : '500',
                     },
                   ]}
+                  numberOfLines={1}
                 >
                   {step.label}
                 </Text>
               </View>
 
-              {idx < STEPS.length - 1 && (
+              {idx < STEPS.length - 1 ? (
                 <View
                   style={[
                     styles.line,
                     { backgroundColor: idx < currentIndex ? Colors.primary : '#E2E8F0' },
                   ]}
                 />
-              )}
+              ) : null}
             </React.Fragment>
           );
         })}
@@ -100,18 +121,36 @@ export function BookingStatusTimeline({ status }: TimelineProps) {
 }
 
 const styles = StyleSheet.create({
-  container: { paddingVertical: 12 },
+  container: { paddingVertical: 8 },
   stepsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  stepItem: { alignItems: 'center', width: 60 },
+  stepItem: { alignItems: 'center', width: 48 },
   circle: {
-    width: 32, height: 32, borderRadius: 16, borderWidth: 2,
-    alignItems: 'center', justifyContent: 'center', marginBottom: 4,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
   },
-  line: { flex: 1, height: 2, marginTop: -18, marginHorizontal: 2 },
   label: { fontSize: 10, textAlign: 'center' },
-  cancelledBox: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: Colors.dangerLight, padding: 12, borderRadius: 10,
+  line: { flex: 1, height: 2, marginBottom: 16, marginHorizontal: 1 },
+  alertBoxDanger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.dangerLight,
+    padding: 12,
+    borderRadius: 10,
   },
-  cancelledText: { color: Colors.danger, fontSize: 13, fontWeight: '600' },
+  alertTextDanger: { color: Colors.danger, fontSize: 13, fontWeight: '600', flex: 1 },
+  alertBoxWarning: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.warningLight,
+    padding: 12,
+    borderRadius: 10,
+  },
+  alertTextWarning: { color: '#92400E', fontSize: 12, fontWeight: '600', flex: 1 },
 });
