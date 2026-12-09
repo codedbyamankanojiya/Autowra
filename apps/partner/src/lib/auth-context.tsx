@@ -1,7 +1,11 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { AuthSession, AuthUser, UserRole, PartnerProfile, PartnerStatus } from '@autowra/shared-types';
-import { api } from './api';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { ApiClientError } from '@autowra/api-client';
+import { AuthSession, AuthUser, PartnerProfile, UserRole } from '@autowra/shared-types';
+import { api, getErrorMessage, onPartnerSessionExpired } from './api';
 import { tokenStore } from './storage';
+
+export const SEEDED_DEMO_PARTNER_PHONE = '+919000000002';
+export const SEEDED_DEMO_OTP = '123456';
 
 interface PartnerAuthContextType {
   user: AuthUser | null;
@@ -11,54 +15,11 @@ interface PartnerAuthContextType {
   isOnline: boolean;
   requestOtp: (phone: string) => Promise<{ success: boolean; simulatedOtp?: string; message: string }>;
   verifyOtp: (phone: string, code: string) => Promise<{ success: boolean; error?: string }>;
-  loginAsDemo: () => Promise<void>;
+  loginAsDemo: () => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  toggleDuty: () => Promise<boolean>;
+  toggleDuty: () => Promise<{ isOnline: boolean; error?: string }>;
 }
-
-export const DEMO_PARTNER_USER: AuthUser = {
-  id: 'usr_ptnr_demo_ravi',
-  phone: '+919876543211',
-  name: 'Ravi Kumar',
-  email: 'ravi.partner@autowra.example',
-  role: UserRole.PARTNER,
-  adminRole: null,
-  partnerStatus: PartnerStatus.APPROVED,
-  createdAt: new Date().toISOString(),
-};
-
-export const DEMO_PARTNER_PROFILE: PartnerProfile = {
-  id: 'ptnr_demo_ravi',
-  userId: 'usr_ptnr_demo_ravi',
-  phone: '+919876543211',
-  fullName: 'Ravi Kumar',
-  email: 'ravi.partner@autowra.example',
-  status: PartnerStatus.APPROVED,
-  isOnline: true,
-  rating: 4.92,
-  completedJobs: 184,
-  cancelledJobs: 2,
-  skills: ['FOAM_WASH', 'CERAMIC_COAT', 'INTERIOR_STEAM', 'CHAIN_LUBE'],
-  experienceYears: 4,
-  vehicleLabel: 'TVS King Mobile Wash Unit',
-  serviceAreaIds: ['area_demo_indiranagar'],
-  serviceAreaNames: ['Indiranagar, Bengaluru'],
-  documents: [],
-  trainingChecklist: [],
-  rejectionReason: null,
-  approvedAt: new Date().toISOString(),
-  maskedBankAccount: '••••••••4812',
-  upiId: 'ravi.autowra@okaxis',
-  createdAt: new Date().toISOString(),
-};
-
-const DEMO_PARTNER_SESSION: AuthSession = {
-  accessToken: 'demo_partner_access_token',
-  refreshToken: 'demo_partner_refresh_token',
-  expiresIn: 86400,
-  user: DEMO_PARTNER_USER,
-};
 
 const PartnerAuthContext = createContext<PartnerAuthContextType | undefined>(undefined);
 
@@ -67,25 +28,30 @@ export function PartnerAuthProvider({ children }: { children: React.ReactNode })
   const [profile, setProfile] = useState<PartnerProfile | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [isOnline, setIsOnline] = useState<boolean>(false);
 
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
     try {
       const p = await api.getPartnerProfile();
       setProfile(p);
       setIsOnline(p.isOnline);
-    } catch {
-      // Offline fallback: set default verified specialist profile
-      setProfile(DEMO_PARTNER_PROFILE);
-      setIsOnline(DEMO_PARTNER_PROFILE.isOnline);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.statusCode === 404) {
+        // Brand-new partner who has not registered KYC profile yet
+        setProfile(null);
+        setIsOnline(false);
+        return;
+      }
+      console.warn('Unable to load partner profile:', getErrorMessage(err));
     }
-  };
+  }, []);
 
   useEffect(() => {
+    let active = true;
     async function loadStored() {
       try {
         const stored = await tokenStore.getStoredSession();
-        if (stored) {
+        if (stored && active) {
           setSession(stored);
           setUser(stored.user);
           await fetchProfile();
@@ -93,92 +59,97 @@ export function PartnerAuthProvider({ children }: { children: React.ReactNode })
       } catch (e) {
         console.warn('Failed restoring partner session', e);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     }
-    loadStored();
-  }, []);
+    void loadStored();
 
-  const requestOtp = async (phone: string) => {
+    const unsubscribe = onPartnerSessionExpired(() => {
+      if (!active) return;
+      setUser(null);
+      setProfile(null);
+      setSession(null);
+      setIsOnline(false);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [fetchProfile]);
+
+  const requestOtp = useCallback(async (phone: string) => {
     try {
       const res = await api.requestOtp({ phone, role: UserRole.PARTNER });
       return {
         success: true,
-        simulatedOtp: res.devCode ?? '123456',
+        simulatedOtp: res.devCode ?? undefined,
         message: res.message,
       };
-    } catch {
+    } catch (err) {
       return {
-        success: true,
-        simulatedOtp: '123456',
-        message: 'Verification code sent.',
+        success: false,
+        message: getErrorMessage(err, 'Could not request verification code.'),
       };
     }
-  };
+  }, []);
 
-  const verifyOtp = async (phone: string, code: string) => {
-    try {
-      const res = await api.verifyOtp({ phone, code, role: UserRole.PARTNER });
-      setSession(res);
-      setUser(res.user);
-      await tokenStore.setSession(res);
-      await fetchProfile();
-      return { success: true };
-    } catch {
-      // Offline fallback
-      const fallbackSession = {
-        ...DEMO_PARTNER_SESSION,
-        user: { ...DEMO_PARTNER_USER, phone },
-      };
-      setSession(fallbackSession);
-      setUser(fallbackSession.user);
-      setProfile(DEMO_PARTNER_PROFILE);
-      await tokenStore.setSession(fallbackSession);
-      return { success: true };
+  const verifyOtp = useCallback(
+    async (phone: string, code: string) => {
+      try {
+        const res = await api.verifyOtp({ phone, code, role: UserRole.PARTNER });
+        setSession(res);
+        setUser(res.user);
+        await tokenStore.setSession(res);
+        await fetchProfile();
+        return { success: true };
+      } catch (err) {
+        return {
+          success: false,
+          error: getErrorMessage(err, 'Invalid or expired verification code.'),
+        };
+      }
+    },
+    [fetchProfile],
+  );
+
+  const loginAsDemo = useCallback(async () => {
+    const req = await requestOtp(SEEDED_DEMO_PARTNER_PHONE);
+    if (!req.success) {
+      return { success: false, error: req.message };
     }
-  };
+    return verifyOtp(SEEDED_DEMO_PARTNER_PHONE, req.simulatedOtp ?? SEEDED_DEMO_OTP);
+  }, [requestOtp, verifyOtp]);
 
-  const loginAsDemo = async () => {
-    setSession(DEMO_PARTNER_SESSION);
-    setUser(DEMO_PARTNER_SESSION.user);
-    setProfile(DEMO_PARTNER_PROFILE);
-    setIsOnline(true);
-    await tokenStore.setSession(DEMO_PARTNER_SESSION);
-  };
-
-  const toggleDuty = async (): Promise<boolean> => {
+  const toggleDuty = useCallback(async (): Promise<{ isOnline: boolean; error?: string }> => {
     const nextState = !isOnline;
-    setIsOnline(nextState);
     try {
       const updated = await api.setPartnerDutyStatus({ isOnline: nextState });
-      if (updated) {
-        setProfile(updated);
-        setIsOnline(updated.isOnline);
-        return updated.isOnline;
-      }
-    } catch {
-      // optimistic update
+      setProfile(updated);
+      setIsOnline(updated.isOnline);
+      return { isOnline: updated.isOnline };
+    } catch (err) {
+      return {
+        isOnline,
+        error: getErrorMessage(err, 'Unable to change online status.'),
+      };
     }
-    return nextState;
-  };
+  }, [isOnline]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       const refreshToken = await tokenStore.getRefreshToken();
       if (refreshToken) await api.logout(refreshToken);
     } catch {
-      // ignore
+      // ignore logout error
     } finally {
       setUser(null);
       setProfile(null);
       setSession(null);
+      setIsOnline(false);
       await tokenStore.setSession(null);
     }
-  };
-
-  const refreshProfile = async () => {
-    await fetchProfile();
-  };
+  }, []);
 
   return (
     <PartnerAuthContext.Provider
@@ -192,7 +163,7 @@ export function PartnerAuthProvider({ children }: { children: React.ReactNode })
         verifyOtp,
         loginAsDemo,
         logout,
-        refreshProfile,
+        refreshProfile: fetchProfile,
         toggleDuty,
       }}
     >

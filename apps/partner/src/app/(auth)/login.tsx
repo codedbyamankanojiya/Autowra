@@ -21,7 +21,7 @@ export default function PartnerLoginScreen() {
   const { requestOtp, verifyOtp, loginAsDemo } = usePartnerAuth();
 
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
-  const [phone, setPhone] = useState('+919876543211');
+  const [phone, setPhone] = useState('+919000000002');
   const [otp, setOtp] = useState('');
   const [simulatedOtp, setSimulatedOtp] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -29,17 +29,18 @@ export default function PartnerLoginScreen() {
 
   const handleSendOtp = async () => {
     setError(null);
-    if (!phone.trim()) {
-      setError('Please enter a registered partner number');
+    const normalizedPhone = phone.trim();
+    if (!/^\+91\d{10}$/.test(normalizedPhone)) {
+      setError('Please enter a valid 10-digit Indian mobile number');
       return;
     }
     setLoading(true);
-    const res = await requestOtp(phone);
+    const res = await requestOtp(normalizedPhone);
     setLoading(false);
     if (res.success) {
-      const code = res.simulatedOtp || '123456';
+      const code = res.simulatedOtp ?? null;
       setSimulatedOtp(code);
-      setOtp(code);
+      setOtp(code ?? '');
       setStep('otp');
     } else {
       setError(res.message);
@@ -63,10 +64,15 @@ export default function PartnerLoginScreen() {
   };
 
   const handleQuickDemo = async () => {
+    setError(null);
     setLoading(true);
-    await loginAsDemo();
+    const res = await loginAsDemo();
     setLoading(false);
-    router.replace('/(tabs)');
+    if (res.success) {
+      router.replace('/(tabs)');
+    } else {
+      setError(res.error || 'Could not sign in with sandbox partner account');
+    }
   };
 
   return (
@@ -99,7 +105,7 @@ export default function PartnerLoginScreen() {
             </View>
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={styles.demoTitle}>Instant 1-Click Specialist Access</Text>
-              <Text style={styles.demoSub}>Sign in as Ravi (Gold Specialist • 4.92 ★) to test duty & jobs</Text>
+              <Text style={styles.demoSub}>Sign in with seeded sandbox partner (+91 90000 00002) to test duty & jobs</Text>
             </View>
             <Ionicons name="arrow-forward" size={18} color="#D97706" />
           </TouchableOpacity>
@@ -127,7 +133,7 @@ export default function PartnerLoginScreen() {
                     <Input
                       value={phone.replace(/^\+91/, '')}
                       onChangeText={(val) => setPhone(`+91${val.replace(/\D/g, '')}`)}
-                      placeholder="9876543211"
+                      placeholder="9000000002"
                       keyboardType="phone-pad"
                       maxLength={10}
                     />

@@ -1,187 +1,418 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
+  ActivityIndicator,
+  Modal,
   ScrollView,
+  StyleSheet,
+  Text,
   TouchableOpacity,
-  Alert,
+  View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  PartnerStatus,
+  SupportTicket,
+  SupportTicketCategory,
+} from '@autowra/shared-types';
 import { usePartnerAuth } from '../../lib/auth-context';
+import { api, getErrorMessage } from '../../lib/api';
 import { Colors } from '../../theme/colors';
 import { Card } from '../../components/ui/Card';
-import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
-import { PartnerStatus } from '@autowra/shared-types';
+import { Button } from '../../components/ui/Button';
+import { Input } from '../../components/ui/Input';
 
 export default function PartnerProfileScreen() {
   const router = useRouter();
-  const { profile, logout, refreshProfile } = usePartnerAuth();
+  const { user, profile, isLoading: authLoading, logout, refreshProfile } = usePartnerAuth();
 
-  useEffect(() => {
-    refreshProfile();
-  }, []);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [ticketsModalOpen, setTicketsModalOpen] = useState(false);
+  const [subject, setSubject] = useState('');
+  const [description, setDescription] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const handleLogout = () => {
-    Alert.alert('Sign Out', 'Are you sure you want to log out of the specialist console?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        style: 'destructive',
-        onPress: async () => {
-          await logout();
-          router.replace('/(auth)/login');
-        },
-      },
-    ]);
+  const loadTickets = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await api.listMyTickets();
+      setTickets(res.items);
+    } catch {
+      // ignore initial ticket load issue until opened
+    }
+  }, [user]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshProfile();
+      void loadTickets();
+    }, [loadTickets, refreshProfile]),
+  );
+
+  if (!authLoading && !user) {
+    return <Redirect href="/(auth)/login" />;
+  }
+
+  const handleToggleChecklistItem = async (key: string, completed: boolean) => {
+    if (!profile) return;
+    if (
+      profile.status === PartnerStatus.APPROVED ||
+      profile.status === PartnerStatus.SUSPENDED
+    ) {
+      setErrorMsg('Checklist is locked once approved or suspended.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      await api.updatePartnerProfile({
+        trainingChecklist: profile.trainingChecklist.map((item) =>
+          item.key === key ? { key: item.key, completed } : { key: item.key, completed: item.completed },
+        ),
+      });
+      await refreshProfile();
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err, 'Unable to update checklist item.'));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const handleCreateTicket = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (subject.trim().length < 4 || description.trim().length < 10) {
+      setErrorMsg('Enter a subject (4+ chars) and clear issue description (10+ chars).');
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await api.createTicket({
+        category: SupportTicketCategory.PARTNER,
+        subject: subject.trim(),
+        description: description.trim(),
+      });
+      setTickets((prev) => [created, ...prev]);
+      setSubject('');
+      setDescription('');
+      setSuccessMsg(`Support ticket ${created.reference} created.`);
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err, 'Unable to submit support ticket.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/(auth)/login');
+  };
+
+  if (authLoading && !user) {
+    return (
+      <SafeAreaView style={styles.centered} edges={['bottom']}>
+        <ActivityIndicator size="large" color={Colors.accent} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Profile Header */}
-        <Card style={styles.profileHeaderCard}>
-          <View style={styles.avatarCircle}>
-            <Ionicons name="construct" size={32} color="#FFFFFF" />
+        {errorMsg ? (
+          <View style={styles.alertDanger}>
+            <Ionicons name="alert-circle" size={18} color="#FCA5A5" />
+            <Text style={styles.alertDangerText}>{errorMsg}</Text>
           </View>
-          <Text style={styles.partnerName}>{profile?.fullName || 'Washing Specialist'}</Text>
-          <Text style={styles.partnerPhone}>{profile?.phone || '+91 98765 43211'}</Text>
+        ) : null}
 
-          <View style={styles.ratingBadge}>
-            <Ionicons name="star" size={16} color="#F59E0B" />
-            <Text style={styles.ratingValue}>{profile?.rating ? profile.rating.toFixed(1) : '4.9'}</Text>
-            <Text style={styles.ratingCount}>({profile?.completedJobs || 12} washes completed)</Text>
+        {successMsg ? (
+          <View style={styles.alertSuccess}>
+            <Ionicons name="checkmark-circle" size={18} color="#6EE7B7" />
+            <Text style={styles.alertSuccessText}>{successMsg}</Text>
           </View>
+        ) : null}
 
-          <View style={styles.badgeRow}>
+        {/* Specialist Summary Card */}
+        <Card style={styles.heroCard}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.nameText}>
+                {profile?.fullName || user?.name || 'Autowra Specialist'}
+              </Text>
+              <Text style={styles.metaText}>{profile?.phone || user?.phone}</Text>
+              {profile?.email || user?.email ? (
+                <Text style={styles.metaText}>{profile?.email || user?.email}</Text>
+              ) : null}
+            </View>
             <Badge
-              label={profile?.status || PartnerStatus.APPROVED}
-              variant={profile?.status === PartnerStatus.APPROVED ? 'success' : 'warning'}
+              label={(profile?.status ?? PartnerStatus.DRAFT).replace(/_/g, ' ')}
+              variant={
+                profile?.status === PartnerStatus.APPROVED
+                  ? 'success'
+                  : profile?.status === PartnerStatus.REJECTED ||
+                      profile?.status === PartnerStatus.SUSPENDED
+                    ? 'danger'
+                    : 'warning'
+              }
             />
           </View>
-        </Card>
 
-        {/* Equipment & Verification */}
-        <Card style={styles.infoCard}>
-          <Text style={styles.cardTitle}>Equipment & Setup</Text>
-          <View style={styles.infoRow}>
-            <Ionicons name="car" size={16} color={Colors.accent} />
-            <Text style={styles.infoText}>{profile?.vehicleLabel || 'Service Vehicle + Washer'}</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Ionicons name="briefcase" size={16} color={Colors.accent} />
-            <Text style={styles.infoText}>{profile?.experienceYears || 2} Years Professional Detailing</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Ionicons name="card" size={16} color={Colors.accent} />
-            <Text style={styles.infoText}>UPI Payout: {profile?.upiId || 'Not configured'}</Text>
-          </View>
-
-          <TouchableOpacity
-            onPress={() => router.push('/onboarding/kyc')}
-            style={styles.kycLink}
-          >
-            <Text style={styles.kycLinkText}>Manage KYC Documents & Bank Account</Text>
-            <Ionicons name="chevron-forward" size={14} color={Colors.accent} />
-          </TouchableOpacity>
-        </Card>
-
-        {/* Mandatory Safety & Quality Checklist */}
-        <Card style={styles.infoCard}>
-          <Text style={styles.cardTitle}>Standard Operating Checklist</Text>
-          <View style={styles.checklist}>
-            {[
-              'Always inspect car exterior before wash',
-              'Take mandatory Before-wash evidence photos',
-              'Use clean separate microfibers for wheels vs paint',
-              'Take final After-wash evidence photos with customer',
-            ].map((item, idx) => (
-              <View key={idx} style={styles.checkItem}>
-                <Ionicons name="checkmark-circle" size={18} color={Colors.onlineGreen} />
-                <Text style={styles.checkText}>{item}</Text>
+          {profile ? (
+            <View style={styles.metricsRow}>
+              <View style={styles.metricCell}>
+                <Text style={styles.metricValue}>★ {profile.rating.toFixed(1)}</Text>
+                <Text style={styles.metricLabel}>Rating</Text>
               </View>
+              <View style={styles.metricCell}>
+                <Text style={styles.metricValue}>{profile.completedJobs}</Text>
+                <Text style={styles.metricLabel}>Completed</Text>
+              </View>
+              <View style={styles.metricCell}>
+                <Text style={styles.metricValue}>{profile.experienceYears}y</Text>
+                <Text style={styles.metricLabel}>Experience</Text>
+              </View>
+              <View style={styles.metricCell}>
+                <Text style={styles.metricValue}>{profile.documents.length}</Text>
+                <Text style={styles.metricLabel}>KYC Docs</Text>
+              </View>
+            </View>
+          ) : null}
+        </Card>
+
+        {/* Details & Payouts */}
+        {profile ? (
+          <Card style={styles.card}>
+            <Text style={styles.sectionTitle}>Zones, Skills & Payouts</Text>
+            <Text style={styles.kvLine}>
+              <Text style={styles.kvKey}>Service Areas: </Text>
+              {profile.serviceAreaNames.join(', ') || 'None selected'}
+            </Text>
+            <Text style={styles.kvLine}>
+              <Text style={styles.kvKey}>Skills: </Text>
+              {profile.skills.join(', ') || 'None'}
+            </Text>
+            <Text style={styles.kvLine}>
+              <Text style={styles.kvKey}>Commute Vehicle: </Text>
+              {profile.vehicleLabel || 'Not specified'}
+            </Text>
+            <Text style={styles.kvLine}>
+              <Text style={styles.kvKey}>UPI / Bank: </Text>
+              {profile.upiId || profile.maskedBankAccount || 'Not configured'}
+            </Text>
+            <Button
+              title="Open KYC, Bank & Documents"
+              variant="outline"
+              size="sm"
+              onPress={() => router.push('/onboarding/kyc')}
+              style={{ marginTop: 8 }}
+            />
+          </Card>
+        ) : (
+          <Card style={styles.card}>
+            <Text style={styles.sectionTitle}>Partner Onboarding Incomplete</Text>
+            <Text style={styles.metaText}>
+              Finish registering your zones, payout details, and KYC documents to go online.
+            </Text>
+            <Button
+              title="Start KYC Registration"
+              onPress={() => router.push('/onboarding/kyc')}
+              style={{ marginTop: 8 }}
+            />
+          </Card>
+        )}
+
+        {/* Training Checklist */}
+        {profile && profile.trainingChecklist.length > 0 ? (
+          <Card style={styles.card}>
+            <Text style={styles.sectionTitle}>Quality & Safety Checklist</Text>
+            {profile.trainingChecklist.map((item) => (
+              <TouchableOpacity
+                key={item.key}
+                disabled={busy}
+                onPress={() => void handleToggleChecklistItem(item.key, !item.completed)}
+                style={styles.checkRow}
+              >
+                <Ionicons
+                  name={item.completed ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={item.completed ? Colors.success : Colors.textMuted}
+                />
+                <Text style={styles.checkLabel}>
+                  {item.label}
+                  {item.required ? ' *' : ''}
+                </Text>
+              </TouchableOpacity>
             ))}
-          </View>
-        </Card>
+          </Card>
+        ) : null}
 
-        {/* Support & Helpline */}
-        <Card style={styles.infoCard}>
-          <Text style={styles.cardTitle}>Specialist Support & Hotline</Text>
-          <View style={styles.infoRow}>
-            <Ionicons name="call-outline" size={16} color={Colors.textSecondary} />
-            <Text style={styles.infoText}>Ops Emergency Desk: +91 800 123 4567</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Ionicons name="mail-outline" size={16} color={Colors.textSecondary} />
-            <Text style={styles.infoText}>Partner Desk: partners@autowra.in</Text>
-          </View>
+        {/* Support & Actions */}
+        <Card style={styles.card}>
+          <Text style={styles.sectionTitle}>Partner Operations & Support</Text>
+          <Button
+            title={`Support Tickets (${tickets.length})`}
+            variant="secondary"
+            icon={<Ionicons name="help-buoy-outline" size={16} color="#FFF" />}
+            onPress={() => {
+              void loadTickets();
+              setTicketsModalOpen(true);
+            }}
+          />
+          <Button
+            title="Sign Out"
+            variant="danger"
+            icon={<Ionicons name="log-out-outline" size={16} color="#FFF" />}
+            onPress={() => void handleLogout()}
+            style={{ marginTop: 8 }}
+          />
         </Card>
-
-        {/* Logout */}
-        <Button
-          title="Sign Out of Duty Console"
-          variant="danger"
-          size="md"
-          onPress={handleLogout}
-          style={{ marginTop: 8 }}
-        />
       </ScrollView>
+
+      {/* Support Modal */}
+      <Modal
+        visible={ticketsModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setTicketsModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.modalTitle}>Partner Support Desk</Text>
+              <TouchableOpacity onPress={() => setTicketsModalOpen(false)}>
+                <Ionicons name="close" size={22} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 460, marginTop: 12 }} keyboardShouldPersistTaps="handled">
+              <Input
+                label="Subject"
+                value={subject}
+                onChangeText={setSubject}
+                placeholder="e.g. Update my bank account or zone"
+              />
+              <Input
+                label="Details"
+                value={description}
+                onChangeText={setDescription}
+                placeholder="Describe how our team can help..."
+                multiline
+              />
+              <Button
+                title="Submit Support Ticket"
+                loading={busy}
+                onPress={() => void handleCreateTicket()}
+              />
+
+              <Text style={[styles.sectionTitle, { marginTop: 18, marginBottom: 8 }]}>
+                Recent Tickets
+              </Text>
+              {tickets.length === 0 ? (
+                <Text style={styles.metaText}>No tickets submitted yet.</Text>
+              ) : (
+                tickets.map((t) => (
+                  <View key={t.id} style={styles.ticketRow}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.ticketRef}>{t.reference}</Text>
+                      <Badge label={t.status.replace(/_/g, ' ')} variant="accent" />
+                    </View>
+                    <Text style={styles.ticketSubj}>{t.subject}</Text>
+                    <Text style={styles.metaText}>{t.description}</Text>
+                    {(() => {
+                      const latestMsg = t.messages[t.messages.length - 1];
+                      return latestMsg ? (
+                        <Text style={styles.replyHint}>
+                          Latest ({latestMsg.authorRole}): {latestMsg.body}
+                        </Text>
+                      ) : null;
+                    })()}
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
-  scrollContent: { padding: 16, paddingBottom: 40, gap: 16 },
-  profileHeaderCard: {
-    alignItems: 'center',
-    padding: 24,
-    backgroundColor: '#0F172A',
-    borderColor: '#334155',
-  },
-  avatarCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: Colors.primary,
-    alignItems: 'center',
+  centered: {
+    flex: 1,
     justifyContent: 'center',
-    marginBottom: 12,
+    alignItems: 'center',
+    backgroundColor: Colors.background,
   },
-  partnerName: { fontSize: 20, fontWeight: '800', color: '#FFFFFF' },
-  partnerPhone: { fontSize: 13, color: Colors.textSecondary, marginTop: 2 },
-  ratingBadge: {
+  scrollContent: { padding: 16, paddingBottom: 40, gap: 14 },
+  alertDanger: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#1E293B',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 20,
-    marginVertical: 12,
+    gap: 8,
+    backgroundColor: Colors.dangerLight,
+    borderWidth: 1,
+    borderColor: Colors.danger,
+    borderRadius: 12,
+    padding: 12,
   },
-  ratingValue: { fontSize: 13, fontWeight: '800', color: '#F59E0B' },
-  ratingCount: { fontSize: 12, color: Colors.textMuted },
-  badgeRow: { marginTop: 4 },
-  infoCard: { padding: 18, gap: 12 },
-  cardTitle: { fontSize: 14, fontWeight: '800', color: Colors.text, textTransform: 'uppercase', letterSpacing: 0.5 },
-  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  infoText: { fontSize: 13, color: Colors.text, fontWeight: '500' },
-  kycLink: {
+  alertDangerText: { flex: 1, color: '#FECACA', fontSize: 12, fontWeight: '600' },
+  alertSuccess: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 8,
-    marginTop: 4,
+    gap: 8,
+    backgroundColor: Colors.successLight,
+    borderWidth: 1,
+    borderColor: Colors.success,
+    borderRadius: 12,
+    padding: 12,
+  },
+  alertSuccessText: { flex: 1, color: '#A7F3D0', fontSize: 12, fontWeight: '600' },
+  heroCard: { gap: 14 },
+  card: { gap: 8 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  nameText: { fontSize: 19, fontWeight: '800', color: Colors.text },
+  metaText: { fontSize: 12, color: Colors.textSecondary, marginTop: 2 },
+  metricsRow: {
+    flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: '#23324D',
+    borderTopColor: Colors.border,
+    paddingTop: 12,
   },
-  kycLinkText: { fontSize: 13, fontWeight: '700', color: Colors.accent },
-  checklist: { gap: 8 },
-  checkItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  checkText: { fontSize: 12, color: Colors.textSecondary, flex: 1, lineHeight: 18 },
+  metricCell: { flex: 1, alignItems: 'center' },
+  metricValue: { fontSize: 16, fontWeight: '800', color: Colors.text },
+  metricLabel: { fontSize: 11, color: Colors.textMuted, marginTop: 2 },
+  sectionTitle: { fontSize: 14, fontWeight: '800', color: Colors.text },
+  kvLine: { fontSize: 13, color: Colors.textSecondary, lineHeight: 19 },
+  kvKey: { color: Colors.text, fontWeight: '700' },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
+  checkLabel: { flex: 1, fontSize: 13, color: Colors.text },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.8)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    borderTopWidth: 1,
+    borderColor: Colors.border,
+  },
+  modalTitle: { fontSize: 16, fontWeight: '800', color: Colors.text },
+  ticketRow: {
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+    gap: 4,
+  },
+  ticketRef: { fontSize: 12, fontWeight: '800', color: Colors.accent },
+  ticketSubj: { fontSize: 13, fontWeight: '700', color: Colors.text },
+  replyHint: { fontSize: 11, color: Colors.success, marginTop: 2 },
 });
-
