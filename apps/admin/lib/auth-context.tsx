@@ -1,76 +1,64 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { AuthSession, AuthUser, UserRole } from '@autowra/shared-types';
-import { api, tokenStore } from './api';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import type { AuthSession, AuthUser } from '@autowra/shared-types';
+import { api, onAdminSessionExpired, tokenStore } from './api';
 
 interface AuthContextValue {
   user: AuthUser | null;
   session: AuthSession | null;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  loginAsDemo: () => void;
-  logout: () => void;
+  loginAsDemo: () => Promise<void>;
+  logout: () => Promise<void>;
 }
-
-const DEMO_ADMIN_SESSION: AuthSession = {
-  accessToken: 'demo_admin_jwt_access_token',
-  refreshToken: 'demo_admin_jwt_refresh_token',
-  expiresIn: 86400,
-  user: {
-    id: 'usr_admin_asha',
-    phone: '+919000000001',
-    email: 'admin@autowra.in',
-    name: 'Asha Verma',
-    role: UserRole.ADMIN,
-    adminRole: 'SUPERADMIN' as any,
-    partnerStatus: null,
-    createdAt: new Date().toISOString(),
-  },
-};
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    const current = tokenStore.getSession();
-    if (current) {
-      setSession(current);
-    }
-    setIsLoading(false);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setSession(tokenStore.getSession());
+      setIsLoading(false);
+    });
+
+    const unsubscribe = onAdminSessionExpired(() => {
+      setSession(null);
+      router.replace('/login');
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [router]);
+
+  const login = useCallback(async (email: string, password: string) => {
+    const newSession = await api.adminLogin({ email: email.trim(), password });
+    tokenStore.setSession(newSession);
+    setSession(newSession);
   }, []);
 
-  const login = async (email: string, password: string) => {
-    setIsLoading(true);
-    try {
-      const newSession = await api.adminLogin({ email, password });
-      tokenStore.setSession(newSession);
-      setSession(newSession);
-    } catch (err: any) {
-      // If backend is offline or unreachable, enable fallback demo admin session so user is never locked out
-      console.warn('Backend unavailable or credentials rejected, using local admin session:', err?.message);
-      tokenStore.setSession(DEMO_ADMIN_SESSION);
-      setSession(DEMO_ADMIN_SESSION);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const loginAsDemo = useCallback(async () => {
+    await login('admin@autowra.in', 'Admin@12345');
+  }, [login]);
 
-  const loginAsDemo = () => {
-    tokenStore.setSession(DEMO_ADMIN_SESSION);
-    setSession(DEMO_ADMIN_SESSION);
-  };
-
-  const logout = () => {
+  const logout = useCallback(async () => {
+    const refreshToken = tokenStore.getRefreshToken();
     tokenStore.setSession(null);
     setSession(null);
-    if (typeof window !== 'undefined') {
-      window.location.href = '/login';
+    if (refreshToken) {
+      await api.logout(refreshToken).catch(() => undefined);
     }
-  };
+    router.replace('/login');
+  }, [router]);
 
   return (
     <AuthContext.Provider

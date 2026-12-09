@@ -1,92 +1,102 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Header } from '../../components/header';
+import React, { useCallback, useEffect, useState } from 'react';
+import { UserPlus, Mail, Shield, CheckCircle, Phone, Activity } from 'lucide-react';
+import { AdminRole, type AuditLogEntry, type AuthUser } from '@autowra/shared-types';
+import { api, getErrorMessage } from '../../lib/api';
 import { AdminGuard } from '../../components/admin-guard';
-import { ShieldCheck, UserPlus, Mail, Shield, CheckCircle, X, Lock } from 'lucide-react';
-import { AdminRole } from '@autowra/shared-types';
-
-interface StaffUser {
-  id: string;
-  name: string;
-  email: string;
-  role: AdminRole;
-  isActive: boolean;
-  createdAt: string;
-}
-
-const INITIAL_STAFF: StaffUser[] = [
-  {
-    id: 'staff-1',
-    name: 'Asha Verma',
-    email: 'admin@autowra.in',
-    role: AdminRole.SUPER_ADMIN,
-    isActive: true,
-    createdAt: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'staff-2',
-    name: 'Rohan Sharma',
-    email: 'rohan.ops@autowra.in',
-    role: AdminRole.OPERATIONS,
-    isActive: true,
-    createdAt: '2026-01-10T10:00:00Z',
-  },
-  {
-    id: 'staff-3',
-    name: 'Sneha Rao',
-    email: 'sneha.finance@autowra.in',
-    role: AdminRole.FINANCE,
-    isActive: true,
-    createdAt: '2026-01-20T12:30:00Z',
-  },
-  {
-    id: 'staff-4',
-    name: 'Vikram Joshi',
-    email: 'vikram.support@autowra.in',
-    role: AdminRole.SUPPORT,
-    isActive: true,
-    createdAt: '2026-02-01T09:15:00Z',
-  },
-];
+import { Header } from '../../components/header';
+import { ModalDialog } from '../../components/modal-dialog';
 
 export default function TeamPage() {
-  const [staff, setStaff] = useState<StaffUser[]>(INITIAL_STAFF);
+  const [tab, setTab] = useState<'STAFF' | 'AUDIT'>('STAFF');
+  const [staff, setStaff] = useState<AuthUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<AdminRole>(AdminRole.OPERATIONS);
 
-  const handleAddStaff = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name || !email) return;
+  const fetchData = useCallback(async () => {
+    const [adminsRes, logsRes] = await Promise.all([
+      api.adminListAdmins(),
+      api.adminListAuditLogs({ page: 1, pageSize: 50 }),
+    ]);
+    return { admins: adminsRes.items, logs: logsRes.items };
+  }, []);
 
-    const newMember: StaffUser = {
-      id: `staff-${Date.now()}`,
-      name,
-      email,
-      role,
-      isActive: true,
-      createdAt: new Date().toISOString(),
+  useEffect(() => {
+    let active = true;
+    void fetchData()
+      .then(({ admins, logs }) => {
+        if (!active) return;
+        setStaff(admins);
+        setAuditLogs(logs);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(getErrorMessage(err, 'Failed to load staff directory and audit logs.'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
     };
+  }, [fetchData]);
 
-    setStaff([newMember, ...staff]);
-    setName('');
-    setEmail('');
-    setPassword('');
-    setRole(AdminRole.OPERATIONS);
-    setModalOpen(false);
+  const handleRefresh = async () => {
+    setLoading(true);
+    try {
+      const { admins, logs } = await fetchData();
+      setStaff(admins);
+      setAuditLogs(logs);
+      setError(null);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to refresh staff team.'));
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const toggleStatus = (id: string) => {
-    setStaff((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, isActive: !s.isActive } : s))
-    );
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSaving(true);
+    try {
+      const created = await api.adminCreateAdmin({
+        name: name.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        password,
+        adminRole: role,
+      });
+      setStaff((prev) => [...prev, created]);
+      setName('');
+      setPhone('');
+      setEmail('');
+      setPassword('');
+      setRole(AdminRole.OPERATIONS);
+      setModalOpen(false);
+    } catch (err) {
+      setFormError(getErrorMessage(err, 'Unable to provision administrator account.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const getRoleBadge = (role: AdminRole) => {
-    switch (role) {
+  const getRoleBadge = (adminRole: AdminRole | null) => {
+    switch (adminRole) {
       case AdminRole.SUPER_ADMIN:
         return 'bg-purple-100 text-purple-800 border-purple-200';
       case AdminRole.OPERATIONS:
@@ -102,193 +112,286 @@ export default function TeamPage() {
 
   return (
     <AdminGuard>
-      <Header title="Staff & Access Control" description="Manage internal operations team, finance auditors, and role-based permissions" />
+      <Header
+        title="Staff Team & Access Logs"
+        description="Provision Autowra staff administrators and inspect the operational audit trail"
+        onRefresh={() => void handleRefresh()}
+      />
 
       <main className="flex-1 overflow-y-auto p-8">
-            <div className="max-w-6xl mx-auto space-y-6">
-              {/* Header bar */}
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Authorized Team Members</h3>
-                  <p className="text-xs text-slate-500">
-                    Roles strictly govern permissions across Bookings, Partner KYC, Finance Payouts and Catalogs.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm shadow-xs transition"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>Invite Staff Member</span>
-                </button>
-              </div>
+        <div className="max-w-7xl mx-auto space-y-6">
+          {error ? (
+            <div role="alert" className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">
+              {error}
+            </div>
+          ) : null}
 
-              {/* Table */}
-              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+          <div className="flex flex-wrap justify-between items-center gap-4">
+            <div className="flex gap-2 bg-white p-1 rounded-xl border border-slate-200 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setTab('STAFF')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                  tab === 'STAFF' ? 'bg-[#1668BE] text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Staff Members ({staff.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('AUDIT')}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                  tab === 'AUDIT' ? 'bg-[#1668BE] text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Admin Audit Trail ({auditLogs.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFormError(null);
+                setModalOpen(true);
+              }}
+              className="flex items-center gap-2 bg-[#1668BE] hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl font-semibold text-sm shadow-xs transition"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Provision Staff Account</span>
+            </button>
+          </div>
+
+          {tab === 'STAFF' ? (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div tabIndex={0} role="region" aria-label="Staff accounts table" className="overflow-x-auto max-h-[560px]">
                 <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      <th className="py-3 px-4">Staff Name</th>
-                      <th className="py-3 px-4">Email</th>
-                      <th className="py-3 px-4">Role Permission</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4">Added On</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+                  <caption className="sr-only">Staff administrator accounts</caption>
+                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    <tr>
+                      <th scope="col" className="px-6 py-4">Staff Member</th>
+                      <th scope="col" className="px-6 py-4">Contact</th>
+                      <th scope="col" className="px-6 py-4">Role Scope</th>
+                      <th scope="col" className="px-6 py-4">Created</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {staff.map((member) => (
-                      <tr key={member.id} className="hover:bg-slate-50/70 transition">
-                        <td className="py-3.5 px-4 font-semibold text-slate-900">
-                          {member.name}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-600 font-mono text-xs">
-                          {member.email}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${getRoleBadge(
-                              member.role
-                            )}`}
-                          >
-                            {member.role}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
-                              member.isActive
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-red-100 text-red-800'
-                            }`}
-                          >
-                            {member.isActive ? 'Active' : 'Suspended'}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-500 text-xs">
-                          {new Date(member.createdAt).toLocaleDateString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          {member.role !== AdminRole.SUPER_ADMIN && (
-                            <button
-                              onClick={() => toggleStatus(member.id)}
-                              className={`text-xs font-semibold px-2.5 py-1 rounded-md border transition ${
-                                member.isActive
-                                  ? 'border-red-200 text-red-600 hover:bg-red-50'
-                                  : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
-                              }`}
-                            >
-                              {member.isActive ? 'Suspend' : 'Reactivate'}
-                            </button>
-                          )}
+                    {loading ? (
+                      <tr>
+                        <td colSpan={4} className="px-6 py-12 text-center text-slate-400">
+                          Loading team accounts...
                         </td>
                       </tr>
-                    ))}
+                    ) : staff.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-6 py-12 text-center text-slate-400">
+                          No staff accounts found.
+                        </td>
+                      </tr>
+                    ) : (
+                      staff.map((member) => (
+                        <tr key={member.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="px-6 py-4 font-bold text-slate-900 flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-xs font-bold text-slate-700">
+                              {(member.name || 'A').charAt(0).toUpperCase()}
+                            </div>
+                            <span>{member.name || 'Staff Member'}</span>
+                          </td>
+                          <td className="px-6 py-4 text-xs text-slate-600 space-y-0.5">
+                            {member.email ? (
+                              <div className="flex items-center gap-1.5">
+                                <Mail className="w-3.5 h-3.5 text-slate-400" />
+                                {member.email}
+                              </div>
+                            ) : null}
+                            <div className="flex items-center gap-1.5 font-mono text-slate-500">
+                              <Phone className="w-3.5 h-3.5 text-slate-400" />
+                              {member.phone}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${getRoleBadge(
+                                member.adminRole,
+                              )}`}
+                            >
+                              <Shield className="w-3 h-3" />
+                              {member.adminRole || 'STAFF'}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 text-xs text-slate-500">
+                            {new Date(member.createdAt).toLocaleDateString('en-IN')}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
-          </main>
-
-        {/* Modal: Invite Staff */}
-        {modalOpen && (
-          <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
-                  <UserPlus className="w-5 h-5 text-blue-600" />
-                  <span>Invite New Staff Member</span>
-                </h3>
-                <button
-                  onClick={() => setModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-700"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+          ) : (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div tabIndex={0} role="region" aria-label="Audit trail table" className="overflow-x-auto max-h-[560px]">
+                <table className="w-full text-left border-collapse">
+                  <caption className="sr-only">Administrative audit activity logs</caption>
+                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    <tr>
+                      <th scope="col" className="px-6 py-3.5">Timestamp</th>
+                      <th scope="col" className="px-6 py-3.5">Actor</th>
+                      <th scope="col" className="px-6 py-3.5">Action / Entity</th>
+                      <th scope="col" className="px-6 py-3.5">Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-6 py-10 text-center text-slate-400">
+                          No audit logs recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      auditLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-slate-50">
+                          <td className="px-6 py-3 text-slate-500 font-mono whitespace-nowrap">
+                            {new Date(log.createdAt).toLocaleString('en-IN')}
+                          </td>
+                          <td className="px-6 py-3">
+                            <span className="font-semibold text-slate-900">{log.actorName || 'System'}</span>
+                            <span className="text-slate-400 ml-1">({log.actorRole ?? 'SYSTEM'})</span>
+                          </td>
+                          <td className="px-6 py-3 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                              <Activity className="w-3 h-3" />
+                              {log.action} • {log.entity}
+                            </span>
+                          </td>
+                          <td className="px-6 py-3 text-slate-700">{log.summary}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-
-              <form onSubmit={handleAddStaff} className="space-y-4 pt-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Full Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Aditi Deshmukh"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Work Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="aditi@autowra.in"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Initial Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Assigned Role
-                  </label>
-                  <select
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as AdminRole)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value={AdminRole.OPERATIONS}>OPERATIONS (Bookings, Partners, SLAs)</option>
-                    <option value={AdminRole.FINANCE}>FINANCE (Audits, Payout Batches)</option>
-                    <option value={AdminRole.SUPPORT}>SUPPORT (Help Desk Tickets & Chat)</option>
-                    <option value={AdminRole.SUPER_ADMIN}>SUPER_ADMIN (Full Unlimited Access)</option>
-                  </select>
-                </div>
-
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="flex-1 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow-xs"
-                  >
-                    Grant Access
-                  </button>
-                </div>
-              </form>
             </div>
+          )}
+        </div>
+      </main>
+
+      <ModalDialog
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Provision Admin Staff"
+        subtitle="Create a backend-verified staff login with role-based access."
+      >
+        <form onSubmit={handleAddStaff} className="space-y-4">
+          {formError ? (
+            <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+              {formError}
+            </div>
+          ) : null}
+
+          <div>
+            <label htmlFor="staff-name" className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              Full Name
+            </label>
+            <input
+              id="staff-name"
+              name="name"
+              type="text"
+              required
+              minLength={2}
+              placeholder="e.g. Rohan Sharma"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+            />
           </div>
-        )}
+
+          <div>
+            <label htmlFor="staff-phone" className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              Mobile Number
+            </label>
+            <input
+              id="staff-phone"
+              name="phone"
+              type="tel"
+              required
+              placeholder="+919000000010"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="staff-email" className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              Work Email
+            </label>
+            <input
+              id="staff-email"
+              name="email"
+              type="email"
+              required
+              placeholder="rohan@autowra.in"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="staff-password" className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              Password (min 8 chars)
+            </label>
+            <input
+              id="staff-password"
+              name="password"
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Min 8 characters with letters & numbers"
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="staff-role" className="block text-xs font-bold text-slate-700 uppercase mb-1">
+              Role Scope
+            </label>
+            <select
+              id="staff-role"
+              name="adminRole"
+              value={role}
+              onChange={(e) => setRole(e.target.value as AdminRole)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+            >
+              <option value={AdminRole.OPERATIONS}>OPERATIONS — Bookings & Dispatch</option>
+              <option value={AdminRole.FINANCE}>FINANCE — Payouts & Refunds</option>
+              <option value={AdminRole.SUPPORT}>SUPPORT — Tickets & Escalations</option>
+              <option value={AdminRole.SUPER_ADMIN}>SUPER_ADMIN — Full Platform Access</option>
+            </select>
+          </div>
+
+          <div className="pt-2 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="bg-[#1668BE] hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <CheckCircle className="w-3.5 h-3.5" />
+              <span>{saving ? 'Provisioning...' : 'Create Staff Account'}</span>
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </AdminGuard>
   );
 }

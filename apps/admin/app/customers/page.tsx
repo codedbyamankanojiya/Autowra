@@ -1,277 +1,398 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Header } from '../../components/header';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Users,
+  Search,
+  Car,
+  Calendar,
+  Phone,
+  Mail,
+  ChevronRight,
+  ShieldAlert,
+  ShieldCheck,
+  MapPin,
+} from 'lucide-react';
+import type { AdminCustomerDetail, AdminCustomerRow } from '@autowra/shared-types';
+import { api, formatInrMinor, getErrorMessage } from '../../lib/api';
 import { AdminGuard } from '../../components/admin-guard';
-import { Users, Search, Car, Calendar, Phone, Mail, ChevronRight, X, ShieldAlert } from 'lucide-react';
-
-interface CustomerItem {
-  id: string;
-  name: string;
-  phone: string;
-  email: string | null;
-  createdAt: string;
-  vehicleCount: number;
-  totalBookings: number;
-  vehicles: Array<{
-    id: string;
-    make: string;
-    model: string;
-    type: string;
-    registrationNumber: string;
-    isDefault: boolean;
-  }>;
-}
-
-const MOCK_CUSTOMERS: CustomerItem[] = [
-  {
-    id: 'cust-1',
-    name: 'Aarav Sharma',
-    phone: '+91 98765 43210',
-    email: 'aarav.sharma@example.com',
-    createdAt: '2026-01-15T10:30:00Z',
-    vehicleCount: 2,
-    totalBookings: 8,
-    vehicles: [
-      { id: 'v1', make: 'Hyundai', model: 'Creta', type: 'SUV_MID', registrationNumber: 'DL 01 AB 1234', isDefault: true },
-      { id: 'v2', make: 'Royal Enfield', model: 'Classic 350', type: 'BIKE_COMMUTER', registrationNumber: 'DL 01 CD 5678', isDefault: false },
-    ],
-  },
-  {
-    id: 'cust-2',
-    name: 'Priya Patel',
-    phone: '+91 98220 11223',
-    email: 'priya.patel@example.com',
-    createdAt: '2026-02-10T14:15:00Z',
-    vehicleCount: 1,
-    totalBookings: 4,
-    vehicles: [
-      { id: 'v3', make: 'Honda', model: 'City', type: 'SEDAN', registrationNumber: 'MH 12 XY 9081', isDefault: true },
-    ],
-  },
-  {
-    id: 'cust-3',
-    name: 'Rohit Verma',
-    phone: '+91 91234 56789',
-    email: 'rohit.v@example.com',
-    createdAt: '2026-02-28T09:00:00Z',
-    vehicleCount: 1,
-    totalBookings: 1,
-    vehicles: [
-      { id: 'v4', make: 'Tata', model: 'Nexon EV', type: 'SUV_COMPACT', registrationNumber: 'KA 03 MN 4455', isDefault: true },
-    ],
-  },
-  {
-    id: 'cust-4',
-    name: 'Meera Iyer',
-    phone: '+91 94455 66778',
-    email: null,
-    createdAt: '2026-03-01T11:45:00Z',
-    vehicleCount: 2,
-    totalBookings: 6,
-    vehicles: [
-      { id: 'v5', make: 'Maruti Suzuki', model: 'Baleno', type: 'HATCHBACK', registrationNumber: 'TN 07 JK 7890', isDefault: true },
-      { id: 'v6', make: 'Honda', model: 'Activa 6G', type: 'SCOOTER', registrationNumber: 'TN 07 PQ 3421', isDefault: false },
-    ],
-  },
-];
+import { Header } from '../../components/header';
+import { ModalDialog } from '../../components/modal-dialog';
 
 export default function CustomersPage() {
-  const [customers, setCustomers] = useState<CustomerItem[]>(MOCK_CUSTOMERS);
-  const [search, setSearch] = useState('');
-  const [selectedCustomer, setSelectedCustomer] = useState<CustomerItem | null>(null);
+  const [customers, setCustomers] = useState<AdminCustomerRow[]>([]);
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const filtered = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.phone.includes(search) ||
-      (c.email && c.email.toLowerCase().includes(search.toLowerCase())) ||
-      c.vehicles.some((v) => v.registrationNumber.toLowerCase().includes(search.toLowerCase()))
-  );
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState<AdminCustomerDetail | null>(null);
+  const [togglingStatus, setTogglingStatus] = useState(false);
+
+  const loadCustomers = useCallback(async (search: string) => {
+    const res = await api.adminListCustomers({ page: 1, pageSize: 100, search: search || undefined });
+    return res.items;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void loadCustomers(searchQuery)
+      .then((items) => {
+        if (!active) return;
+        setCustomers(items);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(getErrorMessage(err, 'Failed to fetch customer directory.'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [searchQuery, loadCustomers]);
+
+  const handleRefresh = async () => {
+    setLoading(true);
+    try {
+      setCustomers(await loadCustomers(searchQuery));
+      setError(null);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to refresh customers.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openCustomerDetail = async (row: AdminCustomerRow) => {
+    setDetailOpen(true);
+    setDetailLoading(true);
+    setSelectedCustomer(null);
+    try {
+      const detail = await api.adminGetCustomer(row.id);
+      setSelectedCustomer(detail);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to load customer profile details.'));
+      setDetailOpen(false);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleToggleAccountStatus = async () => {
+    if (!selectedCustomer) return;
+    setTogglingStatus(true);
+    try {
+      const updated = await api.adminUpdateCustomerStatus(selectedCustomer.id, {
+        isActive: !selectedCustomer.isActive,
+      });
+      setSelectedCustomer(updated);
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === updated.id ? { ...c, isActive: updated.isActive } : c)),
+      );
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to update customer account status.'));
+    } finally {
+      setTogglingStatus(false);
+    }
+  };
 
   return (
     <AdminGuard>
-      <Header title="Customer Directory" description="Manage registered customers, registered garage vehicles & engagement" />
+      <Header
+        title="Customer Directory"
+        description="Registered vehicle owners, saved garages, booking history & account controls"
+        onRefresh={() => void handleRefresh()}
+      />
 
       <main className="flex-1 overflow-y-auto p-8">
-            <div className="max-w-7xl mx-auto space-y-6">
-              {/* Header metrics & Search */}
-              <div className="flex flex-col sm:flex-row gap-4 items-center justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                <div className="relative flex-1 w-full max-w-md">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+        <div className="max-w-7xl mx-auto space-y-6">
+          {error ? (
+            <div role="alert" className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm">
+              {error}
+            </div>
+          ) : null}
+
+          <div className="flex flex-col sm:flex-row gap-4 items-center justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+            <search className="w-full max-w-lg">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setLoading(true);
+                  setSearchQuery(searchInput.trim());
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search by name, phone, email or vehicle reg #..."
+                    type="search"
+                    aria-label="Search customers by name, phone or email"
+                    placeholder="Search customer name, phone or email..."
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
                     className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
-                <div className="flex items-center gap-6 text-sm text-slate-600">
-                  <div>
-                    <span className="text-slate-400 text-xs uppercase block font-semibold">Total Registered</span>
-                    <span className="text-lg font-bold text-slate-900">{customers.length} users</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 text-xs uppercase block font-semibold">Active Garage Cars</span>
-                    <span className="text-lg font-bold text-blue-600">
-                      {customers.reduce((acc, c) => acc + c.vehicleCount, 0)} vehicles
-                    </span>
-                  </div>
-                </div>
-              </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#1668BE] hover:bg-blue-700 text-white text-xs font-semibold transition"
+                >
+                  Search
+                </button>
+              </form>
+            </search>
 
-              {/* Table */}
-              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Contact</th>
-                      <th className="py-3 px-4">Vehicles</th>
-                      <th className="py-3 px-4">Total Bookings</th>
-                      <th className="py-3 px-4">Member Since</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+            <div className="text-xs text-slate-500 font-medium">
+              Showing <span className="font-bold text-slate-900">{customers.length}</span> customer account(s)
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+            <div tabIndex={0} role="region" aria-label="Registered customers table" className="overflow-x-auto max-h-[600px]">
+              <table className="w-full text-left border-collapse">
+                <caption className="sr-only">Registered customer profiles</caption>
+                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500 uppercase tracking-wider">
+                  <tr>
+                    <th scope="col" className="px-6 py-4">Customer</th>
+                    <th scope="col" className="px-6 py-4">Contact</th>
+                    <th scope="col" className="px-6 py-4">Vehicles</th>
+                    <th scope="col" className="px-6 py-4">Bookings & Spend</th>
+                    <th scope="col" className="px-6 py-4">Status</th>
+                    <th scope="col" className="px-6 py-4 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-12 text-center text-slate-400">
+                        Loading customer directory...
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {filtered.map((cust) => (
-                      <tr key={cust.id} className="hover:bg-slate-50/70 transition">
-                        <td className="py-3.5 px-4">
-                          <div className="font-semibold text-slate-900">{cust.name}</div>
-                          <div className="text-xs text-slate-400 font-mono">ID: {cust.id}</div>
-                        </td>
-                        <td className="py-3.5 px-4 space-y-0.5">
-                          <div className="flex items-center gap-1.5 text-slate-700">
-                            <Phone className="w-3.5 h-3.5 text-slate-400" />
-                            <span>{cust.phone}</span>
-                          </div>
-                          {cust.email && (
-                            <div className="flex items-center gap-1.5 text-slate-500 text-xs">
-                              <Mail className="w-3.5 h-3.5 text-slate-400" />
-                              <span>{cust.email}</span>
+                  ) : customers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-12 text-center text-slate-400">
+                        No customers match your filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    customers.map((customer) => (
+                      <tr key={customer.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0">
+                              {(customer.name || 'G').charAt(0).toUpperCase()}
                             </div>
-                          )}
+                            <div>
+                              <div className="font-bold text-slate-900">{customer.name || 'Unnamed Customer'}</div>
+                              <div className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
+                                <Calendar className="w-3 h-3" />
+                                Joined {new Date(customer.createdAt).toLocaleDateString('en-IN')}
+                              </div>
+                            </div>
+                          </div>
                         </td>
-                        <td className="py-3.5 px-4">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
-                            <Car className="w-3.5 h-3.5" />
-                            {cust.vehicleCount} in garage
+                        <td className="px-6 py-4">
+                          <div className="text-slate-700 font-medium flex items-center gap-1.5 text-xs">
+                            <Phone className="w-3.5 h-3.5 text-slate-400" />
+                            {customer.phone}
+                          </div>
+                          {customer.email ? (
+                            <div className="text-slate-400 text-xs flex items-center gap-1.5 mt-0.5">
+                              <Mail className="w-3.5 h-3.5 text-slate-400" />
+                              {customer.email}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-6 py-4 text-xs text-slate-600 font-semibold">
+                          <span className="inline-flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-md">
+                            <Car className="w-3.5 h-3.5 text-blue-600" />
+                            {customer.vehicles} vehicle{customer.vehicles === 1 ? '' : 's'}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 font-semibold text-slate-800">
-                          {cust.totalBookings} orders
+                        <td className="px-6 py-4">
+                          <div className="font-bold text-slate-900">
+                            {customer.bookingCount} bookings • {formatInrMinor(customer.lifetimeSpendMinor)}
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            {customer.lastBookingAt
+                              ? `Last wash: ${new Date(customer.lastBookingAt).toLocaleDateString('en-IN')}`
+                              : 'No bookings yet'}
+                          </div>
                         </td>
-                        <td className="py-3.5 px-4 text-slate-500 text-xs">
-                          {new Date(cust.createdAt).toLocaleDateString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            onClick={() => setSelectedCustomer(cust)}
-                            className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 font-medium text-xs bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-md transition"
+                        <td className="px-6 py-4">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                              customer.isActive
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
                           >
-                            <span>Inspect</span>
+                            {customer.isActive ? 'ACTIVE' : 'SUSPENDED'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void openCustomerDetail(customer)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition"
+                          >
+                            Inspect
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
                         </td>
                       </tr>
-                    ))}
-                    {filtered.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-400 text-sm">
-                          No matching customer records found.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
-          </main>
+          </div>
+        </div>
+      </main>
 
-        {/* Customer Detail Drawer */}
-        {selectedCustomer && (
-          <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex justify-end">
-            <div className="w-full max-w-md bg-white h-full shadow-2xl flex flex-col p-6 animate-in slide-in-from-right duration-200">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+      <ModalDialog
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={selectedCustomer ? selectedCustomer.name || selectedCustomer.phone : 'Customer Profile'}
+        subtitle={selectedCustomer ? `${selectedCustomer.phone} • ${selectedCustomer.email ?? 'No email added'}` : undefined}
+        maxWidthClass="max-w-2xl"
+      >
+        {detailLoading || !selectedCustomer ? (
+          <div className="py-12 text-center text-sm text-slate-500">Loading customer profile...</div>
+        ) : (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="grid grid-cols-3 gap-6 text-xs">
                 <div>
-                  <h3 className="text-lg font-bold text-slate-900">{selectedCustomer.name}</h3>
-                  <p className="text-xs text-slate-400">Customer Details & Vehicle Garage</p>
+                  <span className="text-slate-400 block uppercase font-semibold">Bookings</span>
+                  <span className="text-base font-bold text-slate-900">{selectedCustomer.bookingCount}</span>
                 </div>
-                <button
-                  onClick={() => setSelectedCustomer(null)}
-                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div>
+                  <span className="text-slate-400 block uppercase font-semibold">Lifetime Spend</span>
+                  <span className="text-base font-bold text-slate-900">
+                    {formatInrMinor(selectedCustomer.lifetimeSpendMinor)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block uppercase font-semibold">Account</span>
+                  <span
+                    className={`text-sm font-bold ${
+                      selectedCustomer.isActive ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    {selectedCustomer.isActive ? 'Active' : 'Suspended'}
+                  </span>
+                </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto py-6 space-y-6">
-                {/* Contact info */}
-                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Phone:</span>
-                    <span className="font-medium text-slate-900">{selectedCustomer.phone}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Email:</span>
-                    <span className="font-medium text-slate-900">{selectedCustomer.email || 'Not provided'}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Total Orders:</span>
-                    <span className="font-semibold text-blue-600">{selectedCustomer.totalBookings} Completed</span>
-                  </div>
-                </div>
+              <button
+                type="button"
+                disabled={togglingStatus}
+                onClick={() => void handleToggleAccountStatus()}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition ${
+                  selectedCustomer.isActive
+                    ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                }`}
+              >
+                {selectedCustomer.isActive ? (
+                  <>
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>{togglingStatus ? 'Updating...' : 'Suspend Account'}</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{togglingStatus ? 'Updating...' : 'Reactivate Account'}</span>
+                  </>
+                )}
+              </button>
+            </div>
 
-                {/* Garage Vehicles */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-3 flex items-center gap-1.5">
-                    <Car className="w-4 h-4 text-blue-600" />
-                    <span>Registered Vehicles ({selectedCustomer.vehicles.length})</span>
-                  </h4>
-                  <div className="space-y-3">
-                    {selectedCustomer.vehicles.map((v) => (
-                      <div
-                        key={v.id}
-                        className="p-3.5 rounded-xl border border-slate-200 bg-white shadow-xs flex items-center justify-between"
-                      >
-                        <div>
-                          <div className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                            <span>{v.make} {v.model}</span>
-                            {v.isDefault && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                                Default
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs font-mono text-slate-500 uppercase mt-0.5">
-                            {v.registrationNumber}
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            Type: {v.type}
-                          </div>
-                        </div>
+            <div>
+              <h2 className="text-xs font-bold uppercase text-slate-500 mb-2 flex items-center gap-1.5">
+                <Car className="w-3.5 h-3.5" />
+                Garage Vehicles ({selectedCustomer.vehiclesList.length})
+              </h2>
+              {selectedCustomer.vehiclesList.length === 0 ? (
+                <p className="text-xs text-slate-400">No vehicles registered.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {selectedCustomer.vehiclesList.map((v) => (
+                    <div key={v.id} className="p-3 border border-slate-200 rounded-xl bg-white flex justify-between">
+                      <div>
+                        <p className="font-bold text-xs text-slate-900">
+                          {v.make} {v.model}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {v.type} • {v.size} {v.registrationNumber ? `• ${v.registrationNumber}` : ''}
+                        </p>
                       </div>
-                    ))}
-                  </div>
+                      {v.isDefault ? (
+                        <span className="h-fit text-[10px] font-bold bg-blue-100 text-blue-700 px-2 py-0.5 rounded">
+                          DEFAULT
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
                 </div>
-              </div>
+              )}
+            </div>
 
-              <div className="pt-4 border-t border-slate-200">
-                <button
-                  onClick={() => setSelectedCustomer(null)}
-                  className="w-full py-2.5 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 text-sm"
-                >
-                  Close Drawer
-                </button>
-              </div>
+            <div>
+              <h2 className="text-xs font-bold uppercase text-slate-500 mb-2 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5" />
+                Saved Addresses ({selectedCustomer.addresses.length})
+              </h2>
+              {selectedCustomer.addresses.length === 0 ? (
+                <p className="text-xs text-slate-400">No addresses saved.</p>
+              ) : (
+                <div className="space-y-2">
+                  {selectedCustomer.addresses.map((addr) => (
+                    <div key={addr.id} className="p-3 border border-slate-200 rounded-xl text-xs bg-white">
+                      <span className="font-bold text-slate-800">{addr.label}</span> — {addr.line1}, {addr.city}{' '}
+                      {addr.postalCode}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h2 className="text-xs font-bold uppercase text-slate-500 mb-2 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5" />
+                Recent Bookings ({selectedCustomer.recentBookings.length})
+              </h2>
+              {selectedCustomer.recentBookings.length === 0 ? (
+                <p className="text-xs text-slate-400">No bookings placed yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  {selectedCustomer.recentBookings.slice(0, 6).map((b) => (
+                    <div key={b.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-white">
+                      <div>
+                        <span className="font-mono font-bold text-blue-700">{b.reference}</span>
+                        <span className="text-slate-600 ml-2">{b.serviceNames.join(', ')}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-semibold text-slate-900">{formatInrMinor(b.totalMinor)}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                          {b.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
+      </ModalDialog>
     </AdminGuard>
   );
 }

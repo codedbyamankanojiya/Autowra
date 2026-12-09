@@ -81,7 +81,8 @@ export function Sidebar() {
             <p className="text-[11px] text-slate-400 font-mono truncate">{user?.adminRole ?? 'SUPER_ADMIN'}</p>
           </div>
           <button
-            onClick={logout}
+            type="button"
+            onClick={() => void logout()}
             title="Sign Out"
             className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 transition"
           >

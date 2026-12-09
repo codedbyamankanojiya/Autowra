@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Autowra Admin Web Dashboard (`@autowra/admin`)
 
-## Getting Started
+Operations and administration portal for the Autowra marketplace, built with **Next.js 16 (App Router + Turbopack)**, **React 19**, and **Tailwind CSS v4**.
 
-First, run the development server:
+## Routes & Capabilities
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+| Route | Purpose |
+| :--- | :--- |
+| `/login` | Admin credential sign-in (`admin@autowra.in` / `Admin@12345` in seeded dev) |
+| `/dashboard` | Revenue, bookings breakdown, completion rates, and partner online/pending counts |
+| `/bookings` | Search/filter bookings, view status timeline & wash photos, download HTML invoices, assign partners, cancel bookings |
+| `/partners` | Review partner applications, preview/download private KYC documents, approve/reject/suspend/reactivate partners |
+| `/customers` | Customer directory, profile/vehicle/address drawer, booking/ticket history, account activation/deactivation |
+| `/services` | Service categories, car/bike services with vehicle-size pricing matrix, and service add-ons |
+| `/areas` | Service areas, geocoordinates/radius coverage, PIN codes, and bulk IST availability slot generator |
+| `/coupons` | Promo coupon CRUD (`FLAT` paise / `PERCENTAGE` discounts) and wash subscription plans |
+| `/finance` | Payment capture status, admin refund issuance, partner ledger entries, payouts settlement, and revenue/partner reports |
+| `/support` | Customer/partner support tickets with status transitions, admin replies, and customer reviews |
+| `/settings` | Platform tax %, commission %, cancellation/reschedule windows, concurrent job cap, and support contact settings |
+| `/team` | Admin staff accounts and audit log trail |
+
+## Environment Configuration
+
+Configure `NEXT_PUBLIC_API_URL` in root `.env` or `apps/admin/.env.local` (defaults to `http://localhost:4000/api/v1` in [`lib/api.ts`](./lib/api.ts)):
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Running & Building
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Ensure shared packages (`npm run build:packages`) and the backend API (`npm run backend:dev` on `:4000`) are running first.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+From the repository root:
 
-## Learn More
+```bash
+# Development server on http://localhost:3000
+npm run admin:dev
 
-To learn more about Next.js, take a look at the following resources:
+# Typecheck & Lint
+npm run typecheck --workspace @autowra/admin
+npm run lint --workspace @autowra/admin
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+From `apps/admin` (recommended for production builds on Windows so Turbopack compiles Tailwind CSS v4 properly):
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+cd apps/admin
+npm run build
+npm run start
+```
